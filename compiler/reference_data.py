@@ -246,8 +246,9 @@ def environment(home, *, compile_only=False):
     if not compile_only:
         validated_changeset(folder/"changeset.meta")
     import sys
+    from vehicle_runtime.platform_support import tool_path
     tools = Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1]))/"tools"
-    if not (tools/"vehicle-texture-dictionary.exe").is_file():
+    if not tool_path(tools/"vehicle-texture-dictionary").is_file():
         raise ValueError("Build the texture encoder in tools before compiling")
     return dict(tools=str(tools),title=obj["title"],archive=str(Path(obj["title"]).parent/"packs.rpf"),
                 catalog=str(folder/"catalog.pso"),changeset=None if compile_only else str(folder/"changeset.meta"))

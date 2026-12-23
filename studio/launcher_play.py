@@ -5,6 +5,8 @@ from pathlib import Path
 import sys
 
 if __name__ == "__main__":
+    if sys.platform != "win32":
+        raise SystemExit("Native runner operations require Windows.")
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import project

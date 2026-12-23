@@ -28,7 +28,8 @@ def ordinary(path):
 
 def marker_path(path):
     key = hashlib.sha256(str(path).casefold().encode("utf-8")).hexdigest()
-    return Path(os.environ["LOCALAPPDATA"])/"VehicleForge"/"ManagedSources"/(key+".json")
+    from vehicle_runtime.platform_support import local_app_data
+    return local_app_data()/"VehicleForge"/"ManagedSources"/(key+".json")
 
 
 def validate_clone(path, origin, env):

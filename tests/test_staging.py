@@ -12,6 +12,7 @@ from vehicle_runtime import library, reference_host, runners
 
 class StartupStaging(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("vehicle_runtime.platform_support.IS_WINDOWS", True))
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         for module in (library, reference_host, runners):
             self.enterContext(patch.object(module, "HOME", self.home))

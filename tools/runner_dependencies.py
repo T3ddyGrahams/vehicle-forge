@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
+from vehicle_runtime.platform_support import require_windows_runner
 from vehicle_runtime.runner_dependencies import (
     MANIFEST, digest, ordinary_file, requirements, runtime_errors, shader_valid,
 )
@@ -70,6 +71,7 @@ def require_shader_source(candidates, source, spec):
 
 
 def prepare_agility(folder, candidates, source, spec):
+    require_windows_runner()
     folder.mkdir()
     for name, checksum in spec["agilityFiles"].items():
         for candidate in candidates:
@@ -112,6 +114,7 @@ def prepare_agility(folder, candidates, source, spec):
 
 
 def stage_runtime(destination, source, exe, runner, revision, upstream=None, runtime_source=None):
+    require_windows_runner()
     spec = selected_spec(source, runner, revision)
     if spec is None:
         return

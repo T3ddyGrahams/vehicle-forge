@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 from PySide6.QtWidgets import QWizard, QWizardPage, QVBoxLayout, QLabel, QPushButton, QCheckBox
 from project import HOME, workspace_paths
+from vehicle_runtime import platform_support
 
 
 def setup(window):
@@ -46,15 +47,19 @@ def setup(window):
     storage.addWidget(guide)
     storage.addStretch()
 
-    native=page("Prepare your runner",
-                "The Runner Setup Wizard guides you through selecting your runner and original game files, then prepares Vise Forge and the compact modded game environment. You can also finish now and create vehicles offline.")
-    control=QPushButton("Open Runner Setup Wizard")
+    if platform_support.IS_WINDOWS:
+        native=page("Prepare your runner",
+                    "The Runner Setup Wizard guides you through selecting your runner and original game files, then prepares Vise Forge and the compact modded game environment. You can also finish now and create vehicles offline.")
+        control=QPushButton("Open Runner Setup Wizard")
 
-    def configure():
-        if window.runner_dialog():
-            wizard.accept()
-    control.clicked.connect(configure)
-    native.addWidget(control)
+        def configure():
+            if window.runner_dialog():
+                wizard.accept()
+        control.clicked.connect(configure)
+        native.addWidget(control)
+    else:
+        native=page("Create vehicles offline",
+                    "You can edit projects, prepare resources and compile packages here. Runner setup and game launch require Windows.")
     example=QCheckBox("Open the Kiri '86 example when finished")
     native.addWidget(example)
     native.addStretch()

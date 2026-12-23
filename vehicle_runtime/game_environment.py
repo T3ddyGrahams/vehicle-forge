@@ -10,6 +10,7 @@ from project import digest
 from . import runners, library
 from .package_storage import scan, check_folder, copy_verified
 from .reference_host import idle
+from .platform_support import require_windows_runner
 from .startup import original
 
 
@@ -106,6 +107,7 @@ def validate_overlay(source,view):
 
 
 def prepare(home,key,progress=lambda message: None, *, replace=False):
+    require_windows_runner()
     with library.locked():
         title,destination,required=plan(home,key,replace=replace)
         overlay=runners.inspect(key,display=True).get("startup_archive_overlay",False)

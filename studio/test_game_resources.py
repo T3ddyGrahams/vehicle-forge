@@ -12,6 +12,7 @@ import project
 import game_resources as res
 import reference_data as refs
 from vehicle_runtime import compatibility
+from vehicle_runtime.platform_support import binary_name
 
 
 class Profiles(unittest.TestCase):
@@ -484,7 +485,7 @@ class Profiles(unittest.TestCase):
         res.save("Provider", row)
         tools = res.home()/"tools"
         tools.mkdir()
-        (tools/"vehicle-texture-dictionary.exe").touch()
+        (tools/binary_name("vehicle-texture-dictionary")).touch()
         with patch.object(sys, "_MEIPASS", str(res.home()), create=True):
             result = refs.environment(res.home())
         self.assertEqual(Path(result["catalog"]).read_bytes(), original_cat)
@@ -567,7 +568,7 @@ class Profiles(unittest.TestCase):
         cache.write_text(json.dumps(dict(schema=1,build=res.BUILD,source=str(folder),title=str(self.title))))
         tools=base/"tools"
         tools.mkdir(exist_ok=True)
-        (tools/"vehicle-texture-dictionary.exe").touch()
+        (tools/binary_name("vehicle-texture-dictionary")).touch()
         with patch.object(sys,"_MEIPASS",str(base),create=True):
             with self.assertRaisesRegex(ValueError,"catalog PSO"):
                 refs.environment(base,compile_only=True)
@@ -654,7 +655,7 @@ class Profiles(unittest.TestCase):
 
         tools = res.home()/"tools"
         tools.mkdir()
-        (tools/"vehicle-texture-dictionary.exe").touch()
+        (tools/binary_name("vehicle-texture-dictionary")).touch()
         with patch.object(sys, "_MEIPASS", str(res.home()), create=True):
             result = refs.environment(res.home(), compile_only=True)
             self.assertEqual(Path(result["catalog"]).read_bytes(), self.cat.read_bytes())

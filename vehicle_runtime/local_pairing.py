@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+from .platform_support import local_app_data
 
 from .compatibility import BUILD, COMPONENTS
 
@@ -44,7 +45,7 @@ def reviewed_profiles(pair, expected=COMPONENTS):
 
 def approval_path(executable):
     key = hashlib.sha256(str(executable.resolve()).casefold().encode("utf-8")).hexdigest()
-    return Path(os.environ["LOCALAPPDATA"]) / "VehicleForge" / "LocalRunnerApprovals" / f"{key}.json"
+    return local_app_data() / "VehicleForge" / "LocalRunnerApprovals" / f"{key}.json"
 
 
 def approval(executable, fingerprint):

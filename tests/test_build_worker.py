@@ -56,3 +56,69 @@ build_events.run_tool([sys.executable, '-c', {child!r}], check=True)
                         result = kernel.WaitForSingleObject(handle, 5000)
                         kernel.CloseHandle(handle)
                         self.assertEqual(0, result)
+
+
+class OfflineWorkerTests(unittest.TestCase):
+    def test_no_runner_jobs_or_setup_prompt_on_linux(self):
+        from unittest.mock import Mock, patch
+        import build_console
+        from vehicle_runtime import platform_support
+        with patch.object(platform_support, "IS_WINDOWS", False), \
+             patch.object(build_console.QMessageBox, "information") as info:
+            window = Mock(proc=None)
+            for action in ("launch", "stage", "install", "copy", "remove"):
+                with self.subTest(action=action):
+                    build_console.BuildConsole.start_job(window, action)
+                    info.assert_called_once()
+                    info.reset_mock()
+            window.console.show.assert_not_called()
+            window.sync.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux process and session semantics")
+    def test_cancel_signals_the_workers_own_group(self):
+        import build_console
+        from unittest.mock import Mock
+        child = """import signal, time, sys
+from pathlib import Path
+def cancelled(*args):
+    Path("stopped").touch()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, cancelled)
+Path("ready").touch()
+time.sleep(20)
+"""
+        worker = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc = build_console.start_worker([sys.executable, "-c", worker], cwd=root)
+            try:
+                self.assertEqual(os.getpgid(proc.pid), proc.pid)
+                self.assertNotEqual(os.getpgrp(), proc.pid)
+                def wait_for(marker):
+                    deadline = time.monotonic() + 5
+                    while not (root / marker).exists() and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    self.assertTrue((root / marker).exists(), marker)
+                wait_for("ready")
+                window = Mock(proc=proc, work=root)
+                build_console.BuildConsole.cancel_job(window)
+                proc.wait(timeout=5)
+                wait_for("stopped")
+                self.assertIs(window.cancelled, True)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux command line entry points")
+    def test_cli_rejects_play_before_log_or_workspace_changes(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, LOCALAPPDATA=tmp, APPDATA=tmp)
+            for args in (["studio/main.py", "--startup", "launch", str(Path(tmp)/"log")],
+                         ["studio/main.py", "--launch-active"], ["studio/launcher_play.py"]):
+                result = subprocess.run([sys.executable, "-B", *args], cwd=root,
+                                        capture_output=True, env=env, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"require Windows", result.stderr)
+                self.assertEqual(list(Path(tmp).iterdir()), [])

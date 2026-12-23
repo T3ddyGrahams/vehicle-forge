@@ -18,6 +18,7 @@ from project import load
 from resource_dialog import Work
 from runner_status import format_status
 from vehicle_runtime import library, runners
+from vehicle_runtime.platform_support import no_window_flags, open_path, require_windows_runner
 from vehicle_runtime.local_pairing import approval, RUNNER_PROFILES
 from vehicle_runtime.runner_selection import (versions, description, preferred, version_hint,
     folder_candidates, preferred_in_folder, executable_architecture)
@@ -135,6 +136,7 @@ class PathLabel(QLabel):
 class RunnerSetup(QDialog):
     preparation_progress = Signal(str)
     def __init__(self, studio, home):
+        require_windows_runner()
         super().__init__(studio)
         self.studio, self.home = studio, home
         self.manual = runners.saved_target(studio.runner_key)
@@ -1183,7 +1185,7 @@ class RunnerSetup(QDialog):
                 self.build = subprocess.Popen([str(python), str(script), profile, "--upstream", root,
                                   "--vise", vise, *build_args,
                                   "--local-evaluation", "--approval-stdin", "--output", str(output)],
-                                 cwd=script.parent.parent, creationflags=subprocess.CREATE_NO_WINDOW,
+                                 cwd=script.parent.parent, creationflags=no_window_flags(),
                                  stdin=subprocess.PIPE,stdout=stream,stderr=subprocess.STDOUT,
                                  text=True,encoding="utf-8",env=env)
             self.output = output
@@ -1214,7 +1216,7 @@ class RunnerSetup(QDialog):
                     runners.retire(key)
                     self.select(self.studio.runner_key)
             elif action=="open":
-                os.startfile(runners.executable(key).parent)
+                open_path(runners.executable(key).parent)
             elif action=="check":
                 self.refresh_status()
                 dialog=QMessageBox(self)

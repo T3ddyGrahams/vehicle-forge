@@ -1,5 +1,4 @@
 """Activate a complete managed workspace with a single settings-file replacement."""
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -97,9 +96,15 @@ def snapshot(home, target, key):
 
 
 def cleanup_idle(home):
+    from vehicle_runtime import platform_support
+    bindings = (home/"Runners").glob("*/VehicleForge/multi-host.json")
+    if not platform_support.IS_WINDOWS:
+        if (home/"multi-host.json").exists() or any(bindings):
+            raise ValueError("Checking configured game processes before cleanup requires Windows.")
+        return
     from vehicle_runtime.reference_host import idle
     processes={"vodka.exe","larp.exe","game_scarlett_master.exe"}
-    for path in (home/"Runners").glob("*/VehicleForge/multi-host.json"):
+    for path in bindings:
         processes.add(load(path)["process"])
     for process in processes:
         idle({"process":process})
@@ -185,7 +190,7 @@ def remap(stage, target, files, mappings, *, write=None, protected=()):
     """Rebase managed paths only. Never change external game or source files."""
     write = write or atomic_json
     def thumb(path):
-        return stage/"Thumbnails"/(hashlib.sha256(str(path).casefold().encode()).hexdigest()+".png")
+        return stage/"Thumbnails"/project_library.thumbnail_name(path)
 
     for rel, (original, info) in files.items():
         if not info:

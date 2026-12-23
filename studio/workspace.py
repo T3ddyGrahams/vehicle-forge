@@ -5,14 +5,50 @@ from PySide6.QtWidgets import *
 from PySide6.QtGui import QAction,QColor,QIcon,QPixmap,QPainter,QFont,QKeySequence,QShortcut
 from PySide6.QtCore import Qt,QSize,QTimer,QSettings,QSignalBlocker
 from project import HOME, workspace_paths, package_storage, load, save, model_hash, read_geometry_source
-from vehicle_runtime import library, runners
+from vehicle_runtime import library, platform_support, runners
+from vehicle_runtime.platform_support import open_path
 from runner_status import format_status, unavailable_status
 
 PAGES=["Overview / Identity","Geometry","Materials","Components","Seats & Occupants",
        "Wheels & Suspension","Advanced / Skeleton","Handling & Physics","LODs","Build & Install","Package Manager","Lighting"]
 GLYPHS=[0xe80f,0xf158,0xe790,0xe74c,0xe77b,0xe804,0xe8a9,0xe9d9,0xe81e,0xe90f,0xe7b8,0xe706]
 
+# Segoe MDL2 glyphs are private-use characters. Prefer desktop theme icons
+# elsewhere, with Qt's built-in icons for minimal and headless installs.
+DESKTOP_ICONS = {
+    0xe80f: ("go-home", QStyle.SP_DirHomeIcon),
+    0xf158: ("applications-graphics", QStyle.SP_FileDialogContentsView),
+    0xe790: ("applications-paint", QStyle.SP_FileDialogDetailedView),
+    0xe74c: ("applications-engineering", QStyle.SP_FileDialogListView),
+    0xe77b: ("avatar-default", QStyle.SP_ComputerIcon),
+    0xe8a9: ("view-list-tree", QStyle.SP_FileDialogToParent),
+    0xe81e: ("view-grid", QStyle.SP_FileDialogInfoView),
+    0xe706: ("display-brightness", QStyle.SP_DesktopIcon),
+    0xe710: ("document-new", QStyle.SP_FileIcon),
+    0xe8e5: ("document-open", QStyle.SP_DialogOpenButton),
+    0xe74e: ("document-save", QStyle.SP_DialogSaveButton),
+    0xe8b5: ("document-import", QStyle.SP_DirOpenIcon),
+    0xe804: ("applications-games", QStyle.SP_DriveHDIcon),
+    0xe9d9: ("dialog-information", QStyle.SP_MessageBoxInformation),
+    0xe7a7: ("edit-undo", QStyle.SP_ArrowBack),
+    0xe7a6: ("edit-redo", QStyle.SP_ArrowForward),
+    0xe945: ("preferences-system", QStyle.SP_BrowserReload),
+    0xe73e: ("emblem-default", QStyle.SP_DialogOkButton),
+    0xe90f: ("system-run", QStyle.SP_CommandLink),
+    0xe896: ("system-software-install", QStyle.SP_ArrowDown),
+    0xe768: ("media-playback-start", QStyle.SP_MediaPlay),
+    0xe70d: ("pan-down", QStyle.SP_ArrowDown),
+    0xe82d: ("help-browser", QStyle.SP_DialogHelpButton),
+    0xe713: ("preferences-system", QStyle.SP_ComputerIcon),
+    0xe72a: ("go-next", QStyle.SP_ArrowForward),
+    0xe7b8: ("folder", QStyle.SP_DirIcon),
+    0xe777: ("document-revert", QStyle.SP_DialogResetButton),
+}
+
 def icon(code,col="#c9d1db"):
+    if not platform_support.IS_WINDOWS:
+        name, fallback = DESKTOP_ICONS.get(code, ("text-x-generic", QStyle.SP_FileIcon))
+        return QIcon.fromTheme(name, QApplication.style().standardIcon(fallback))
     pix=QPixmap(48,48)
     pix.fill(Qt.transparent)
     paint=QPainter(pix)
@@ -196,7 +232,7 @@ class Workspace:
         cmd("View","Restore layout",self.restore_layout)
         cmd("View","Output panel",self.toggle_console,None,"Ctrl+J")
         cmd("Help","Quick Start Guide",self.guide,project=False)
-        cmd("Help","GTA V import guide",lambda:os.startfile("https://github.com/zexrox/vehicle-forge/blob/main/docs/GTA-V.md"),project=False)
+        cmd("Help","GTA V import guide",self.import_guide,project=False)
         spacer=QWidget()
         spacer.setStyleSheet("background:transparent")
         spacer.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Preferred)
@@ -340,7 +376,7 @@ class Workspace:
                 self.package_info=text("Select an installed vehicle.")
                 box.addWidget(self.package_info)
                 button(box,"Inspect installed dependencies",self.package_details)
-                button(box,"Open package directory",lambda:os.startfile(self.package_root()))
+                button(box,"Open package directory",self.open_package_directory)
                 button(box,"Open source package",self.open_file)
                 button(box,"Install existing package…",self.copy_package)
                 button(box,"Compile + install current project",lambda:self.build(True))
@@ -633,9 +669,22 @@ class Workspace:
         if path:
             self.open(Path(path))
             if self.path==Path(path):self.path=self.saved=None
+
+    def import_guide(self):
+        try:
+            open_path("https://github.com/zexrox/vehicle-forge/blob/main/docs/GTA-V.md")
+        except (ValueError,OSError) as exc:
+            QMessageBox.warning(self,"GTA V import guide",str(exc))
+
+    def open_package_directory(self):
+        try:
+            open_path(self.package_root())
+        except (ValueError,OSError) as exc:
+            QMessageBox.warning(self,"Package directory",str(exc))
+
     def open_builds(self):
         try:
-            os.startfile(package_storage.builds(HOME))
+            open_path(package_storage.builds(HOME))
         except (ValueError,OSError) as exc:
             QMessageBox.warning(self,"Compiled packages",str(exc))
 
@@ -650,7 +699,16 @@ class Workspace:
         except (OSError,ValueError,KeyError) as exc:
             return unavailable_status("No local runner configured" if isinstance(exc, FileNotFoundError) else str(exc))
 
+    def runner_available(self):
+        if platform_support.IS_WINDOWS:
+            return True
+        QMessageBox.information(self,"Offline mode",
+                                "Runner setup, installation, startup builds and game launch require Windows.")
+        return False
+
     def runner_dialog(self):
+        if not self.runner_available():
+            return False
         if self.proc:
             raise ValueError("Wait for the current job before changing runners")
         from runner_setup import RunnerSetup
@@ -667,6 +725,8 @@ class Workspace:
         return False
 
     def copy_package(self):
+        if not self.runner_available():
+            return
         choices={}
         for key in runners.profiles():
             if key==self.runner_key:continue
@@ -773,7 +833,7 @@ class Workspace:
             path=QFileDialog.getExistingDirectory(d,"Choose workspace folder",folder.currentText())
             if path:select(Path(path))
         def reveal():
-            try:os.startfile(package_storage.check_folder(Path(folder.currentText())))
+            try:open_path(package_storage.check_folder(Path(folder.currentText())))
             except (OSError,ValueError) as exc:QMessageBox.warning(d,"Workspace",workspace_storage.message(exc))
         button(controls,"Browse…",browse)
         button(controls,"Open Workspace Folder",reveal)

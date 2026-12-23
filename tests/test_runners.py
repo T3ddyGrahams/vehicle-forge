@@ -272,6 +272,7 @@ class RunnerProfiles(unittest.TestCase):
             paths["runtime.asi"].write_bytes(b"previous runtime.asi")
             self.assertTrue(runners.component_pair("vodka",paths)[1])
 
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_verified_local_component_set_without_reference_host(self):
         from vehicle_runtime import integration
 
@@ -293,6 +294,7 @@ class RunnerProfiles(unittest.TestCase):
             integration.change(self.key,restore=True)
             self.assertFalse(installed.exists())
 
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_repair_rollback_and_restore(self):
         from vehicle_runtime import integration
         source=self.home/"source"/"bin"

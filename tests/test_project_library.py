@@ -6,6 +6,17 @@ import project
 import project_library as lib
 
 class ProjectLibrary(unittest.TestCase):
+    def test_thumbnail_paths_preserve_windows_keys_and_posix_case(self):
+        from hashlib import sha256
+        upper, lower = Path("Projects/Car.vehicle"), Path("Projects/car.vehicle")
+        old = sha256(str(upper.absolute()).casefold().encode()).hexdigest()+".png"
+        with patch("vehicle_runtime.platform_support.IS_WINDOWS", True):
+            self.assertEqual(lib.thumbnail_name(upper), old)
+            self.assertEqual(lib.thumbnail_name(lower), old)
+        with patch("vehicle_runtime.platform_support.IS_WINDOWS", False):
+            self.assertNotEqual(lib.thumbnail_name(upper), lib.thumbnail_name(lower))
+            self.assertEqual(lib.thumbnail_name(upper), lib.thumbnail_name(upper.absolute()))
+
     def test_persistence_copy_and_missing_drive(self):
         with tempfile.TemporaryDirectory() as tmp:
             home=Path(tmp)/"home"
@@ -18,10 +29,9 @@ class ProjectLibrary(unittest.TestCase):
             (source/"body.glb").write_bytes(b"fixture")
             project.save(source/"import.vehicle",{"source":"body.glb"})
             project.save(old/"absolute.vehicle",{"source":str(source/"body.glb")})
-            from hashlib import sha256
             thumbs=home/"Thumbnails"
             thumbs.mkdir()
-            thumbnail=lambda p:thumbs/(sha256(str(p.absolute()).casefold().encode()).hexdigest()+".png")
+            thumbnail=lambda p:thumbs/lib.thumbnail_name(p)
             thumbnail(old/"absolute.vehicle").write_bytes(b"thumbnail")
             lib.migrate(old,new,home)
             self.assertEqual(thumbnail(new/"absolute.vehicle").read_bytes(),b"thumbnail")

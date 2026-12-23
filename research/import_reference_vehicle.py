@@ -15,6 +15,13 @@ def source_keys(doc, bindings):
     return result
 
 
+def material_compiler(fragment, drawable, output, tools):
+    from native_materials import MaterialCompiler
+    from vehicle_runtime.platform_support import find_tool
+    return MaterialCompiler(fragment, drawable, output / "textures",
+                            find_tool(tools.resolve(), "vehicle-texture-dictionary"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source",type=Path)
@@ -54,7 +61,6 @@ def main():
         if complex_materials:
             from reference_fragment import ReferenceFragment
             from complex_drawable import DrawableWriter
-            from native_materials import MaterialCompiler
             from glb_geometry import read_geometry_source
             doc,binary=read_geometry_source(source)
             from automotive import plan
@@ -119,8 +125,7 @@ def main():
                 translate(fragment,bones,positions)
                 aim_headlights(fragment,bones,positions,owners,aims)
                 print("Positioned lamp assemblies:", ", ".join(sorted(positions)),flush=True)
-                compiler=MaterialCompiler(fragment,reference["drawable"],out/"textures",
-                    args.base_color_tools.resolve()/"vehicle-texture-dictionary.exe")
+                compiler=material_compiler(fragment,reference["drawable"],out,args.base_color_tools)
                 import build_events
                 tier = {"_hi":"High", "_mid":"Medium", "":"Base"}[suffix]
                 build_events.stage(tier + " LOD · Materials and textures")

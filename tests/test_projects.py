@@ -55,6 +55,7 @@ class LocalPackages(unittest.TestCase):
         self.assertEqual(index.read_text(), "old index")
         self.assertEqual(catalog.read_text(), "old catalog")
 
+    @unittest.skipUnless(__import__("os").name == "nt", "Windows junction")
     def test_reparse_profile_is_rejected(self):
         import subprocess
         target = self.home/"Installed"

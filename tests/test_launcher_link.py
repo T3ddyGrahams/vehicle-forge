@@ -13,7 +13,8 @@ class LauncherLink(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name).resolve()
-        for context in (patch.object(runners, "HOME", self.root / "Forge"),
+        for context in (patch("vehicle_runtime.platform_support.IS_WINDOWS", True),
+                        patch.object(runners, "HOME", self.root / "Forge"),
                         patch.dict(os.environ, {"APPDATA": str(self.root)}),
                         patch.object(runner_storage, "identity", return_value="vodka-test")):
             context.start()

@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -35,17 +36,23 @@ class RunnerArchitecture(unittest.TestCase):
         from tools import setup_sources
         from subprocess import CompletedProcess
         with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            helper = root/"tools/vehicle-texture-dictionary.exe"
+            root = Path(work).resolve()
+            built_name = "vehicle-texture-dictionary.exe" if os.name == "nt" else "vehicle-texture-dictionary"
+            helper = root/"tools"/built_name
             helper.parent.mkdir()
-            output = root/"workspace/ToolBuilds/cargo/release"/helper.name
+            other = helper.with_suffix("" if os.name == "nt" else ".exe")
+            other.write_bytes(b"foreign fixture")
+            manifest = root/"compiler/texture_dictionary/Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('[package]\nrust-version = "1.95"\n')
+            output = root/"workspace/ToolBuilds/cargo/release"/built_name
             output.parent.mkdir(parents=True)
             output.write_bytes(b"fixture")
             cargo = str(root/"new-tools/cargo.exe")
             def resolve(name, *, path):
                 self.assertEqual(path, str(root/"new-tools"))
                 return cargo if name == "cargo" else None
-            with patch.object(setup_sources,"encoder_path",return_value=helper), \
+            with patch.object(setup_sources,"__file__",str(helper.parent/"setup_sources.py")), \
                     patch.object(setup_sources,"encoder_ready",return_value=False), \
                     patch.object(setup_sources,"build_environment",return_value={"PATH":str(root/"new-tools")}), \
                     patch.object(setup_sources.shutil,"which",side_effect=resolve), \
@@ -53,6 +60,8 @@ class RunnerArchitecture(unittest.TestCase):
                     patch.object(setup_sources.subprocess,"run",return_value=CompletedProcess([],0,b"")) as run:
                 self.assertEqual(setup_sources.prepare_encoder(workspace=root/"workspace"),helper)
             self.assertEqual(run.call_args_list[-1].args[0][0],cargo)
+            self.assertEqual(helper.read_bytes(),b"fixture")
+            self.assertEqual(other.read_bytes(),b"foreign fixture")
 
     def test_build_tool_imports_without_studio_paths(self):
         import subprocess
@@ -75,7 +84,8 @@ class RunnerArchitecture(unittest.TestCase):
                   "vehicle_lifecycle.hpp","vehicle_lifecycle_test.cpp",
                   "tools/build_runner.py","tools/build_preflight.py",
                   "tools/runner_architecture.py","tools/runner_dependencies.py",
-                  "tools/setup_sources.py","tools/managed_git.py","vehicle_runtime/filesystem.py")
+                  "tools/setup_sources.py","tools/managed_git.py","vehicle_runtime/filesystem.py",
+                  "vehicle_runtime/platform_support.py")
         with tempfile.TemporaryDirectory() as work:
             folder=Path(work)
             for name in expected:
@@ -135,7 +145,7 @@ class RunnerArchitecture(unittest.TestCase):
             origin.mkdir()
             env=dict(os.environ)
             # Hosted Windows images can have a globally trusted wildcard.
-            # Use an empty fixture configuration so the negative ownership
+            # Use a private fixture configuration so the negative ownership
             # assertion actually exercises the authorization boundary.
             config=root/"gitconfig"
             config.touch()
@@ -152,7 +162,12 @@ class RunnerArchitecture(unittest.TestCase):
             parent=root/"sources"
             parent.mkdir()
             env["GIT_TEST_ASSUME_DIFFERENT_OWNER"]="1"
-            env=managed_git.append_safe_directory(env,origin)
+            # The file:// upload-pack process can drop per-command configuration.
+            # Trust only the fixture origin in this temporary Git config. Keep the
+            # new checkout untrusted until the managed approval below.
+            for folder in (origin, origin/".git"):
+                subprocess.run(["git", "config", "--file", str(config), "--add", "safe.directory",
+                                folder.as_posix()], check=True, env=env)
             with patch.dict(os.environ,LOCALAPPDATA=str(root/"appdata")), \
                     patch.object(managed_git,"ownership_required",return_value=True), \
                     patch.object(setup_sources,"build_environment",return_value=env):
@@ -225,6 +240,7 @@ class RunnerArchitecture(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "callback"):
                 inspect_source(".")
 
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_update_preserves_cache_and_rolls_back(self):
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work).resolve()

@@ -8,6 +8,7 @@ from vehicle_runtime import runner_storage as storage
 
 
 class RunnerStorage(unittest.TestCase):
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_matching_launcher_uses_one_save_and_cache_directory(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
@@ -77,6 +78,7 @@ class RunnerStorage(unittest.TestCase):
                 storage.check_previous_saves(private,data,marker)
             self.assertEqual((data/"7952987A/saves/slot").read_bytes(),b"newer canonical save")
 
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_unmanaged_provider_and_interrupted_swap_preserved(self):
         with tempfile.TemporaryDirectory() as work:
             root=Path(work)
@@ -104,6 +106,7 @@ class RunnerStorage(unittest.TestCase):
             storage.publish_provider(source,destination)
             self.assertEqual((destination/"data").read_bytes(),b"updated startup")
 
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_running_launcher_prevents_reuse(self):
         with patch.object(storage,"launcher_storage",return_value=(Path("stock.exe"),Path("cache"),Path("data"),{})):
             def busy(_):

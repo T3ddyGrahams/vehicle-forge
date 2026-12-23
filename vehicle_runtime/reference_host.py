@@ -8,10 +8,12 @@ from reference_data import stock_ids, environment
 from project import HOME,load,save
 from .library import locked,refresh
 from .startup import compile_set,ENTRY,STORED
+from .platform_support import no_window_flags, require_windows_runner
 
 play_helper = ContextVar("verified_play_helper", default=None)
 
 def idle(profile):
+    require_windows_runner()
     import csv
     import time
     name = profile["process"].casefold()
@@ -23,7 +25,7 @@ def idle(profile):
             time.sleep(0.35)
         tasks = subprocess.check_output(
             ["tasklist.exe", "/fo", "csv", "/nh"], stderr=sys.stderr,
-            creationflags=subprocess.CREATE_NO_WINDOW)
+            creationflags=no_window_flags())
         rows = csv.reader(tasks.decode("latin1").splitlines())
         matches = [row for row in rows if row and row[0].casefold() == name
                    and not (helper and len(row) > 1 and row[1] == str(helper))]
@@ -40,6 +42,7 @@ def same_volume(source, destination):
 
 
 def stage(key=runners.REFERENCE):
+    require_windows_runner()
     base=runners.require(key)
     path=base/"multi-host.json"
     cfg=load(path)
@@ -174,6 +177,7 @@ def check_installed_catalog(base, rows):
 
 def launch_prepared(key=runners.REFERENCE, *, wait=False, options=None):
     """Reuse a current startup snapshot and stage pending package changes safely."""
+    require_windows_runner()
     from .library import discover
     from .package_status import revision
     base = runners.require(key)
@@ -204,6 +208,7 @@ def launch_prepared(key=runners.REFERENCE, *, wait=False, options=None):
 
 def launch(key=runners.REFERENCE, *, wait=False, options=None):
     """Launch a locally configured reference host with the current snapshot."""
+    require_windows_runner()
     base=runners.require(key)
     cfg=load(base/"multi-host.json")
     root=Path(cfg["root"]).resolve(strict=True)
@@ -267,7 +272,7 @@ def launch(key=runners.REFERENCE, *, wait=False, options=None):
                     raise ValueError("Unexpected runner launch contract.")
                 arguments = [*arguments[:3], *options]
             command=[str(runners.executable(key)),*arguments]
-            options=dict(cwd=root,env=env,creationflags=subprocess.CREATE_NO_WINDOW,
+            options=dict(cwd=root,env=env,creationflags=no_window_flags(),
                          stdout=stream,stderr=subprocess.STDOUT)
             if cfg.get("sharedGameSource"):
                 from .shared_game import launch_shared

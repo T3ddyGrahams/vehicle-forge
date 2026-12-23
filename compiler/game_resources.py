@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from vehicle_runtime.platform_support import local_app_data
 
 BUILD = "1.0.2.1"
 FIELDS = ("directory", "title", "catalog", "changeset", "vise")
@@ -12,7 +13,7 @@ LABELS = ("Original game files", "Title executable", "Component catalog", "Start
 
 
 def home():
-    return Path(os.environ["LOCALAPPDATA"]) / "VehicleForge"
+    return local_app_data() / "VehicleForge"
 
 
 def read(base=None):

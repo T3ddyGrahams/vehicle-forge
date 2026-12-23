@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 from . import runners
 from .library import locked
+from .platform_support import require_windows_runner
 from project import digest, load, save
 
 
@@ -30,6 +31,7 @@ def _paths(folder):
 
 
 def change(key, *, restore=False, component_source=None):
+    require_windows_runner()
     from .reference_host import idle
     if key==runners.REFERENCE:
         raise ValueError("Reference integration is protected")

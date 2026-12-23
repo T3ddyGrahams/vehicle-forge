@@ -20,6 +20,7 @@ from tools.runner_architecture import adapter, apply_adapter, inspect_source, ve
 from tools.build_preflight import runner_preflight
 from tools.managed_git import managed_environment, new_clone_environment, explain_git_error, apply_process_environment
 from vehicle_runtime.filesystem import require_build_volume
+from vehicle_runtime.platform_support import require_windows_runner
 
 
 def digest(path):
@@ -29,6 +30,7 @@ def digest(path):
 
 def pairing(output, exe, components, runner, revision, provenance=None, evaluate=False,
             *, upstream=None, runtime_source=None, approval_stdin=False):
+    require_windows_runner()
     host = digest(exe)
     if runner != "larp-city":
         expected_host, expected = VODKA_NATIVE_HOST, VODKA_NATIVE_PAIR
@@ -93,6 +95,7 @@ def pairing(output, exe, components, runner, revision, provenance=None, evaluate
 
 def repair_runtime(output, runner, revision, binary, upstream, runtime_source):
     """Repair only a previously staged, still-approved pair from its own build outputs."""
+    require_windows_runner()
     if requirements(runner, revision) is None:
         raise ValueError("No runtime repair profile for the selected runner revision")
     report = json.loads((output / "pairing-report.json").read_text(encoding="utf-8"))
@@ -143,7 +146,8 @@ def source_state(path, *, source_snapshot=False):
                "vehicle_lifecycle.hpp","vehicle_lifecycle_test.cpp",
                "tools/build_runner.py","tools/build_preflight.py",
                "tools/runner_architecture.py","tools/runner_dependencies.py",
-               "tools/setup_sources.py","tools/managed_git.py","vehicle_runtime/filesystem.py")
+               "tools/setup_sources.py","tools/managed_git.py","vehicle_runtime/filesystem.py",
+               "vehicle_runtime/platform_support.py")
         return {"commit": None, "distribution": "source snapshot",
                 "nativeInputSha256": {name: digest(path / name) for name in files}}
     changes = subprocess.check_output(["git", "-C", str(path), "diff", "--binary", "HEAD"])
@@ -155,6 +159,7 @@ def source_state(path, *, source_snapshot=False):
 
 
 def build_components(output, vise, inputs, profiles):
+    require_windows_runner()
     for name in COMPONENTS:
         if name.startswith("profiles/") and digest(profiles / Path(name).name) != COMPONENTS[name]:
             raise ValueError(f"Unverified title profile: {name}")
@@ -219,6 +224,7 @@ def main():
     parser.add_argument("--rust-toolchain", help="Explicit rustup toolchain, for example 1.100.0")
     parser.add_argument("--output", required=True, type=Path, help="A new local build directory")
     args = parser.parse_args()
+    require_windows_runner()
     if args.approval_stdin and not args.local_evaluation:
         parser.error("--approval-stdin requires --local-evaluation")
     def input_directory(path, flag, action):

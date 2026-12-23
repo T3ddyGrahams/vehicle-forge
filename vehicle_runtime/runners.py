@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from reference_data import environment
 from project import HOME, load, save, digest
+from . import platform_support
 
 REFERENCE = "reference"
 # Verified title storage for the two ABI-1 adapters on build 1.0.2.1.
@@ -182,10 +183,12 @@ def add(path):
     return key
 
 def detect(*, auto_select=True):
+    if not platform_support.IS_WINDOWS:
+        return
     candidates=[Path.home()/"Downloads/VODKA/vodka.exe", HOME/"Vodka072/bin/vodka.exe"]
     if os.getenv("APPDATA"):
         try:
-            cfg=load(Path(os.environ["APPDATA"])/"app.skuza.vodka/launcher-config.json")
+            cfg=load(platform_support.roaming_app_data()/"app.skuza.vodka/launcher-config.json")
             from .launcher_link import original
             configured=original(Path(cfg["paths"]["larpExe"]))
             if configured.is_absolute() and not str(configured).startswith(chr(92)*2):
@@ -378,6 +381,7 @@ def require(key):
 
 def update_host(key, replacement):
     """Switch only a bound profile's executable. Keep the upstream cache in place."""
+    platform_support.require_windows_runner()
     from .reference_host import idle
     from .library import locked
     if key == REFERENCE:
@@ -413,6 +417,7 @@ def update_host(key, replacement):
 
 def configure(key, title, *, shared_game_source=None, overlay_archive=None, session=None):
     """Bind an isolated test copy. Only a later explicit stage can write to it."""
+    platform_support.require_windows_runner()
     from .startup import original
     from metadata_append import BASE_SHA
     info=inspect(key)

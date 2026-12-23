@@ -8,11 +8,12 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/p) for p in ("compiler","research",".")]
 from reference_data import environment
 from game_resources import has_index
+from vehicle_runtime.platform_support import local_app_data
 import build_events
 from automotive import plan
 import vehicle_identity as identity
 from glb_geometry import read_geometry_source
-HOME=Path(os.environ["LOCALAPPDATA"])/"VehicleForge"
+HOME=local_app_data()/"VehicleForge"
 LOCAL=Path(tempfile.gettempdir())/"vehicle-forge-local"
 BUILDS=HOME/"Builds"
 LIB=HOME/"Installed"
@@ -360,9 +361,11 @@ def native_build_inputs(donor="phoenix", *, retained=False):
                 raise ValueError("Missing local vehicle-info.bin")
         stock_index(Path(paths["archive"]))
     except (OSError,ValueError,KeyError,struct_error,zlib_error) as exc:
+        hint=("run tools/Start-Studio.ps1 -BuildEncoder (docs/BUILD.md)" if os.name=="nt"
+              else "follow the native build steps in docs/LINUX.md")
         raise ValueError(f"Native build prerequisites: {exc}. "
                          "Run Original game files & resources > Scan and prepare for the matching title. "
-                         "If the encoder is missing, run tools/Start-Studio.ps1 -BuildEncoder (docs/BUILD.md).") from exc
+                         f"If the encoder is missing, {hint}.") from exc
     print("Native build prerequisites passed: encoder, reference tiers and stock metadata.",flush=True)
     return paths
 

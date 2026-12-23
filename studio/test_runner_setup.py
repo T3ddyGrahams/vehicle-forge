@@ -22,7 +22,8 @@ class RunnerSetupTests(unittest.TestCase):
         self.addCleanup(self.host.deleteLater)
         self.rows = {}
         self.inspect = runners.inspect
-        for p in (patch.object(runners, "HOME", self.root),
+        for p in (patch("vehicle_runtime.platform_support.IS_WINDOWS", True),
+                  patch.object(runners, "HOME", self.root),
                   patch.object(runners, "inspect", side_effect=lambda key, **kw: self.rows[key]),
                   patch.object(setup, "resources", return_value=("GameData", ""))):
             p.start()
@@ -45,6 +46,14 @@ class RunnerSetupTests(unittest.TestCase):
         d = setup.RunnerSetup(self.host, self.root)
         self.addCleanup(d.deleteLater)
         return d
+
+    def test_offline_resources_do_not_need_runner_setup(self):
+        with patch("vehicle_runtime.platform_support.IS_WINDOWS", False), \
+                patch("tools.setup_sources.missing_build_tools", return_value=[]) as check:
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                self.dialog()
+            self.assertTrue(setup.check_build_tools(self.host, encoder_only=True))
+            check.assert_called_once_with(needs_inputs=True, encoder_only=True)
 
     def test_folder_selection_defers_abi_preparation(self):
         from PySide6.QtWidgets import QFileDialog

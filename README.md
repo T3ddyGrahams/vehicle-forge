@@ -52,6 +52,10 @@ See the [GTA V import guide](docs/GTA-V.md) for CodeWalker setup, shared texture
 
 The [illustrated Quick Start](docs/QUICK_START.md) covers each screen, workspace migration, updates and troubleshooting. Native builds require Git, Rust, C++ Build Tools, CMake and the Windows SDK; Studio identifies missing prerequisites. The integrated SixNG reader prepares resources from authorized matching GameData for title build 1.0.2.1, with AVX2 support and a verified local XML fallback. See [resource requirements](docs/RESOURCES.md).
 
+### Linux development
+
+Studio supports offline editing and package compilation on Linux. See the [Linux guide](docs/LINUX.md) for Python dependencies, native encoder setup, storage locations and test commands. Runner setup, installation, staging and game launch require Windows.
+
 ### For players
 
 You need authorized compatible game files, a locally prepared runner with the verified startup integration, and Vise Forge to load installed add-ons. This preview provides source and a reference model; ready-to-install native binaries or game resources are not distributed. Use the same Studio setup and package workflow above. See [Vise Forge setup](https://github.com/zexrox/vise-forge) for the in-game companion.

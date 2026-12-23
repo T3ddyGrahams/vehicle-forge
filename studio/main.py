@@ -1,10 +1,16 @@
 import sys,struct
 from pathlib import Path
+if __name__ == "__main__" and sys.platform != "win32" and sys.argv[1:2] in (["--startup"], ["--launch-active"]):
+    raise SystemExit("Native runner operations require Windows.")
+
 _verify_offline = __name__ == "__main__" and sys.argv[1:] == ["--verify-offline"]
 if _verify_offline:
     import os, tempfile
     _verification = tempfile.TemporaryDirectory(prefix="forge-check-")
     os.environ.update(LOCALAPPDATA=_verification.name, APPDATA=_verification.name)
+    if os.name != "nt":
+        for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+            os.environ[key] = str(Path(_verification.name) / key)
     if os.name=="nt" and os.environ.get("QT_OPENGL")=="software":
         # Qt and PyOpenGL must call the same Mesa library on GPU-less CI hosts.
         import ctypes
@@ -379,6 +385,8 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             self.installed.addItem(model+"   /   "+row["identity"]["version"]+"\n"+self.package_states[model])
         if self.stack.currentIndex()==1:self.landing.reload()
     def launch_game(self):
+        if not self.runner_available():
+            return
         if self.proc:
             QMessageBox.warning(self,"Launch Game","Wait for the current job to complete.")
             return
@@ -393,12 +401,16 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             QMessageBox.warning(self,"Launch Game",str(exc))
 
     def stage(self,launch):
+        if not self.runner_available():
+            return
         self.console.show()
         self.console.setCurrentIndex(0)
         if self.proc:raise ValueError("Build already running")
         if QMessageBox.question(self,"Runner adapter",f"Rebuild private startup for {runners.inspect(self.runner_key)['name']}? A backup will be kept.")!=QMessageBox.Yes:return
         self.start_job("launch" if launch else "stage")
     def uninstall(self):
+        if not self.runner_available():
+            return
         if self.proc:raise ValueError("Build already running")
         item=self.installed.currentItem()
         if not item:return

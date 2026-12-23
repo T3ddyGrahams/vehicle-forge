@@ -7,7 +7,7 @@ from contextlib import ExitStack
 
 from project import digest, load, save
 from .library import ordinary_path
-from . import runners
+from . import platform_support, runners
 from .package_storage import scan, copy_verified
 
 
@@ -22,6 +22,8 @@ def identity(executable):
 
 
 def lmb_storage(stock, original_game):
+    if not platform_support.IS_WINDOWS:
+        return None
     import re
     import tomllib
     root = stock.parent.parent
@@ -56,8 +58,7 @@ def lmb_storage(stock, original_game):
 
 def launcher_storage(executable, original_game):
     """Use launcher paths only when its executable and game match verified inputs."""
-    appdata = os.environ.get("APPDATA")
-    if not appdata:
+    if not platform_support.IS_WINDOWS or not os.environ.get("APPDATA"):
         return None
     try:
         from .launcher_link import config_path, stock_path
@@ -121,6 +122,7 @@ OWNER = ".vehicleforge-provider.json"
 
 def publish_provider(source, destination):
     """Publish only Forge's managed provider namespace in the canonical data directory."""
+    platform_support.require_windows_runner()
     expected = inventory(source)
     if not expected or OWNER in expected:
         raise ValueError("Invalid private startup provider")
@@ -246,6 +248,7 @@ def startup_options(profile, env):
 
 
 def reuse(executable, original_game, env, idle, provider, *, external=False):
+    platform_support.require_windows_runner()
     private = Path(env["LARP_DATA_DIR"])
     marker = private.parent/"shared-player-data.json"
     ordinary_path(marker, missing=True)

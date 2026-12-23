@@ -64,6 +64,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(preferred_in_folder(rows),"new")
         self.assertEqual(preferred_in_folder(rows,"pascalvodka-0.9.10"),"pascal")
 
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_prefer_complete_standard_release_and_preserve_manual_choice(self):
         installs = {}
         for profile in ("vodka-072", "vodka-0.8.1", "pascalvodka-0.9.10"):

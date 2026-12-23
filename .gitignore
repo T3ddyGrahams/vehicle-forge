@@ -1,4 +1,6 @@
 /build/
+/compiler/texture_dictionary/target/
+/tools/vehicle-texture-dictionary
 /dist/
 /.venv/
 *.spec

@@ -11,6 +11,7 @@ from vehicle_runtime.runner_dependencies import MANIFEST, runtime_errors, recove
 
 class RunnerDependencies(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("vehicle_runtime.platform_support.IS_WINDOWS", True))
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()

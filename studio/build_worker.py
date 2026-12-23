@@ -9,10 +9,13 @@ import build_events
 import project
 from reference_data import stock_ids
 from game_resources import has_index
-from vehicle_runtime import library, reference_host, runners
+from vehicle_runtime import library, platform_support, reference_host, runners
 
 
 def contain_children():
+    if not platform_support.IS_WINDOWS:
+        # The Studio parent owns cancellation of the POSIX worker's process group.
+        return
     # A non-inheritable kernel handle owned by this process until process exit.
     # Killing the worker also closes the last job handle and ends descendants.
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -87,6 +90,8 @@ def run(work):
     try:
         job = project.load(work/"job.json")
         action, data = job["action"], job["data"]
+        if action in platform_support.RUNNER_JOBS:
+            platform_support.require_windows_runner()
         key = job.get("runner", runners.REFERENCE)
         base = runners.directory(key)
         if action in ("install", "copy", "stage", "launch") and runners.saved_target(key):

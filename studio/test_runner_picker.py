@@ -8,6 +8,7 @@ from main import Studio
 from vehicle_runtime import runners
 
 
+@patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
 class RunnerPicker(unittest.TestCase):
     def test_browse_conflict_and_accept_without_recursion(self):
         app=QApplication.instance() or QApplication([])

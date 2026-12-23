@@ -18,6 +18,53 @@ class StudioWorkflows(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_posix_toolbar_icons_do_not_need_windows_fonts(self):
+        from PySide6.QtGui import QFont
+        from workspace import icon, GLYPHS
+        with patch("vehicle_runtime.platform_support.IS_WINDOWS", False), \
+                patch("workspace.QFont", wraps=QFont) as font:
+            for code in (*GLYPHS, 0xe710, 0xe8e5, 0xe74e, 0xe7a7, 0xe7a6, 0xe70d):
+                with self.subTest(code=hex(code)):
+                    self.assertFalse(icon(code).pixmap(19, 19).isNull())
+            font.assert_not_called()
+
+    def test_posix_runner_actions_stop_before_changes(self):
+        with tempfile.TemporaryDirectory() as temp, patch("main._verify_offline", True), \
+                patch("workspace.HOME", Path(temp)), patch("studio_library.HOME", Path(temp)), \
+                patch("vehicle_runtime.platform_support.IS_WINDOWS", False):
+            ui = main.Studio()
+            self.addCleanup(ui.deleteLater)
+            with patch("workspace.QMessageBox.information") as notice, \
+                    patch("runner_setup.RunnerSetup") as setup, patch("workspace.save") as save, \
+                    patch("workspace.runners.inspect") as inspect, patch.object(ui, "start_job") as start, \
+                    patch.object(ui, "sync") as sync:
+                ui.p = {"model": "unsaved"}
+                self.assertFalse(ui.runner_dialog())
+                ui.launch_game()
+                ui.stage(False)
+                ui.stage(True)
+                self.assertEqual(notice.call_count, 4)
+                self.assertTrue(all("Windows" in call.args[2] for call in notice.call_args_list))
+                for action in (setup, save, inspect, start, sync):
+                    action.assert_not_called()
+
+    def test_missing_desktop_opener_reports_the_failure(self):
+        from studio_library import StudioLibrary
+        from workspace import Workspace
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("workspace.open_path", side_effect=ValueError("xdg-open unavailable")) as opener, \
+                patch("studio_library.open_path", opener), patch("workspace.QMessageBox.warning") as warning:
+            ui = Mock()
+            ui.package_root.return_value = Path(folder)
+            ui.list.currentItem.return_value.data.return_value = (
+                None, "model", None, Path(folder)/"car.vehicle", None, False)
+            Workspace.import_guide(ui)
+            Workspace.open_package_directory(ui)
+            StudioLibrary.show_files(ui)
+            self.assertEqual(opener.call_count, 3)
+            self.assertEqual(warning.call_count, 3)
+            self.assertTrue(all("xdg-open" in call.args[2] for call in warning.call_args_list))
+
     def test_import_routes(self):
         ui = Mock()
         with patch("gta5_import.import_vehicle") as gta, patch("import_dialog.open_source") as glb, \

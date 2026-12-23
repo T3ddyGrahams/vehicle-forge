@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 
+from vehicle_runtime import platform_support
 from vehicle_runtime.local_pairing import RUNNER_PROFILES
 from vehicle_runtime.compatibility import COMPONENTS
 from vehicle_runtime.runner_dependencies import digest
@@ -55,6 +56,7 @@ def verified_profiles(path):
 
 
 def prepare_sources(parent,target,runner=None,vise=None,inputs=None,profiles=None,*,needs_inputs=True,progress=lambda message:None):
+    platform_support.require_windows_runner()
     parent=Path(parent).absolute()
     require_build_volume(parent)
     parent.mkdir(parents=True,exist_ok=True)
@@ -99,9 +101,15 @@ def prepare_sources(parent,target,runner=None,vise=None,inputs=None,profiles=Non
     return runner,vise,inputs,profiles
 
 def build_environment():
-    """Find already installed build tools using their normal Windows locations."""
+    """Find installed Cargo and, on Windows, the additional native build tools."""
     env=dict(os.environ,PYTHONUNBUFFERED="1",PYTHONIOENCODING="utf-8")
-    folders=[Path(env.get("CARGO_HOME",str(Path.home()/".cargo")))/"bin"]
+    cargo_bin=Path(env.get("CARGO_HOME",str(Path.home()/".cargo")))/"bin"
+    if not platform_support.IS_WINDOWS:
+        env.setdefault("PATH",os.defpath)
+        if cargo_bin.is_dir():
+            env["PATH"]=os.pathsep.join((str(cargo_bin),env["PATH"]))
+        return env
+    folders=[cargo_bin]
     local_programs=Path(env.get("LOCALAPPDATA",str(Path.home()/"AppData/Local")))/"Programs"
     folders.extend((local_programs/"Git/cmd",local_programs/"CMake/bin"))
     program_files=Path(os.environ.get("ProgramFiles",r"C:\Program Files"))
@@ -130,6 +138,7 @@ def build_environment():
 
 def ensure_rust_target(source):
     """Reuse the pinned toolchain, installing only missing official Rust inputs."""
+    platform_support.require_windows_runner()
     import tomllib
     env=build_environment()
     rustup=shutil.which("rustup",path=env["PATH"])
@@ -161,14 +170,21 @@ def missing_build_tools(*,needs_inputs=True,encoder_only=False):
 
     The native build preflight still checks versions and actual compiler operation.
     """
+    if not encoder_only:
+        platform_support.require_windows_runner()
     env=build_environment()
     def available(name):
         return bool(shutil.which(name,path=env["PATH"]))
     missing=[]
     if not available("git"):
-        missing.append(("Git for Windows","Install Git using its default options.","https://git-scm.com/download/win"))
+        if platform_support.IS_WINDOWS:
+            missing.append(("Git for Windows","Install Git using its default options.","https://git-scm.com/download/win"))
+        else:
+            missing.append(("Git","Install Git and add it to PATH.","https://git-scm.com/downloads"))
     if not (available("rustup") or (available("cargo") and available("rustc"))):
         missing.append(("Rust","Install Rust using rustup. Studio prepares the required toolchain.","https://rustup.rs/"))
+    if not platform_support.IS_WINDOWS:
+        return missing
     if not encoder_only and needs_inputs and not (available("cmake") and available("ctest")):
         missing.append(("CMake","Install CMake including its CTest tool.","https://cmake.org/download/"))
     kits=Path(os.environ.get("ProgramFiles(x86)",r"C:\Program Files (x86)"))/"Windows Kits/10"
@@ -188,7 +204,7 @@ def missing_build_tools(*,needs_inputs=True,encoder_only=False):
     return missing
 
 def encoder_path():
-    return Path(__file__).resolve().parents[1]/"tools/vehicle-texture-dictionary.exe"
+    return platform_support.find_tool(Path(__file__).resolve().parent,"vehicle-texture-dictionary")
 
 
 def encoder_ready():
@@ -229,7 +245,9 @@ def prepare_encoder(*,workspace=None):
             channel=minimum+".0" if len(required)==2 else minimum
             run([rustup,"toolchain","install",channel,"--profile","minimal"])
             env["RUSTUP_TOOLCHAIN"]=channel
-    python=Path(sys.executable).with_name("python.exe")
+    python=Path(sys.executable)
+    if platform_support.IS_WINDOWS:
+        python=python.with_name("python.exe")
     run([str(python),str(root/"tools/build_preflight.py"),"encoder"])
     target=(Path(workspace)/"ToolBuilds"/"cargo" if workspace is not None else root/"build/cargo")
     if workspace is not None and (not target.resolve().is_relative_to(Path(workspace).resolve())
@@ -242,9 +260,12 @@ def prepare_encoder(*,workspace=None):
          str(manifest),"--target-dir",str(target),"--bin","vehicle-texture-dictionary"])
     with tempfile.TemporaryDirectory(prefix=".helper-",dir=helper.parent) as temp:
         stage=Path(temp)/helper.name
-        shutil.copy2(target/"release"/helper.name,stage)
+        built=target/"release"/helper.name
+        shutil.copy2(built,stage)
         if capabilities(stage) is None:
-            raise ValueError("The newly built helper could not start or did not report its resource-reader capability. Check the installed Microsoft C++ x64 runtime and retry.")
+            hint=("Check the installed Microsoft C++ x64 runtime and retry." if platform_support.IS_WINDOWS
+                  else "Check the native build steps in docs/LINUX.md.")
+            raise ValueError("The newly built helper could not start or did not report its resource-reader capability. "+hint)
         # Publish only a runnable current helper. A failed build never replaces the old tool.
         os.replace(stage,helper)
     return helper

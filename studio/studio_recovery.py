@@ -13,6 +13,7 @@ import workspace_paths as paths
 import workspace_storage as storage
 from project import load
 from vehicle_runtime import library, runners, package_storage
+from vehicle_runtime.platform_support import open_path
 
 
 def selection(home):
@@ -224,7 +225,7 @@ class Recovery(QDialog):
         item=self.tree.currentItem()
         if item:
             try:
-                os.startfile(package_storage.check_folder(Path(item.text(1))))
+                open_path(package_storage.check_folder(Path(item.text(1))))
             except (OSError,ValueError):
                 QMessageBox.warning(self,"Folder unavailable","Folder not created yet or drive disconnected.")
 

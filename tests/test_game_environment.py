@@ -25,7 +25,8 @@ class GameEnvironmentTests(unittest.TestCase):
             (self.source/name).write_bytes(name.encode())
         self.before={p.name:digest(p) for p in self.source.iterdir()}
         self.dest=self.home/"GameEnvironments"/(self.key+"-shared")
-        for stub in (patch.object(runners,"HOME",self.home),patch.object(library,"HOME",self.home),
+        for stub in (patch("vehicle_runtime.platform_support.IS_WINDOWS", True),
+                     patch.object(runners,"HOME",self.home),patch.object(library,"HOME",self.home),
                      patch.object(runners,"TITLE",self.before["game_scarlett_master.exe"]),
                      patch.object(runners,"environment",return_value={"archive":str(self.source/"packs.rpf")}),
                      patch.object(runners,"inspect",return_value=dict(abi=1,pairing_status="verified",dependency_status="available")),
@@ -63,6 +64,7 @@ class GameEnvironmentTests(unittest.TestCase):
         with patch.object(runners,"require"),patch.object(env,"copy_verified",side_effect=AssertionError):
             env.prepare(self.home,self.key)
 
+    @unittest.skipUnless(os.name == "nt", "Windows shared-file guard")
     def test_shared_files_guard_survives_parent_handle_close(self):
         import subprocess
         import sys
@@ -84,6 +86,7 @@ class GameEnvironmentTests(unittest.TestCase):
             child.wait()
         with source.open("r+b"): pass
 
+    @unittest.skipUnless(os.name == "nt", "Windows shared-file guard")
     def test_guard_keeps_locks_across_runner_child_process(self):
         import subprocess
         import sys

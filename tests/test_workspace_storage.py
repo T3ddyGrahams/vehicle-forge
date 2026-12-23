@@ -37,6 +37,30 @@ class WorkspaceStorage(unittest.TestCase):
         self.assertTrue((output/"catalog.json").is_file())
         self.assertFalse((self.profile/"addons.tsv").exists())
 
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", False)
+    def test_offline_cleanup_requires_an_unbound_workspace(self):
+        original = self.home/"Projects/car.glb"
+        original.write_bytes(b"fixture model")
+        mappings = storage.activate(self.home, self.dest, action="move")
+        candidates = storage.cleanup_candidates(self.home, self.home, self.dest, mappings)
+        self.assertIn(original, [row[0] for row in candidates])
+        for path in (self.home/"multi-host.json", self.profile/"multi-host.json"):
+            project.save(path, {"process": "synthetic.exe"})
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "Windows"):
+                storage.remove_verified_copies(self.home, self.home, self.dest, candidates)
+            self.assertTrue(original.is_file())
+            path.unlink()
+        storage.remove_verified_copies(self.home, self.home, self.dest, candidates)
+        self.assertFalse(original.exists())
+
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
+    def test_cleanup_checks_windows_processes_before_copy_removal(self):
+        project.save(self.profile/"multi-host.json", {"process": "synthetic.exe"})
+        with patch("vehicle_runtime.reference_host.idle") as idle:
+            storage.cleanup_idle(self.home)
+        self.assertEqual({call.args[0]["process"] for call in idle.call_args_list},
+                         {"vodka.exe", "larp.exe", "game_scarlett_master.exe", "synthetic.exe"})
+
     def test_cleanup_removes_only_identical_copies_after_activation(self):
         original=self.home/"Projects/car.glb"
         original.write_bytes(b"fixture model")
@@ -92,8 +116,7 @@ class WorkspaceStorage(unittest.TestCase):
         (projects/"texture.png").write_bytes(b"fixture")
         (self.home/"Recovery").mkdir()
         project.save(self.home/"Recovery/backup.vehicle",project.load(old))
-        def thumb(path):
-            return storage.hashlib.sha256(str(path).casefold().encode()).hexdigest()+".png"
+        thumb = project_library.thumbnail_name
         (self.home/"Thumbnails").mkdir()
         (self.home/"Thumbnails"/thumb(old)).write_bytes(b"image")
         catalog = self.home/"GameData/VerifiedInputs/input.psin"
@@ -209,6 +232,7 @@ class WorkspaceStorage(unittest.TestCase):
         self.assertEqual(f.read_bytes(),original)
         self.assertEqual(paths.location(self.home),self.dest)
 
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_cross_volume_vfs_rollback(self):
         import hashlib
         import zlib

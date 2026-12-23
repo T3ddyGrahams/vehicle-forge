@@ -10,6 +10,9 @@ with tempfile.TemporaryDirectory() as session:
     env = dict(os.environ, LOCALAPPDATA=session, APPDATA=session,
                PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1",
                PYTHONPATH=os.pathsep.join(str(root/p) for p in (".","compiler","research","studio")))
+    if os.name != "nt":
+        for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
+            env[key] = str(Path(session) / key)
     subprocess.run([sys.executable, "tests/generate.py"], cwd=root, env=env, check=True)
     outcomes = {}
     failed = False

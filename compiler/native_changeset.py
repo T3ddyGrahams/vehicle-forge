@@ -8,11 +8,12 @@ import sys
 from build_events import run_tool
 from provider_inputs import materialize
 from reference_data import changeset_from_bytes
+from vehicle_runtime.platform_support import tool_path
 
 
 def prepare_protected_changeset(title):
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
-    helper = root / "tools" / "vehicle-texture-dictionary.exe"
+    helper = tool_path(root / "tools" / "vehicle-texture-dictionary")
     from vehicle_runtime.helper_status import capabilities
     info=capabilities(helper)
     if info is None:

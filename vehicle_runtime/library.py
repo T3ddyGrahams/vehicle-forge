@@ -2,8 +2,13 @@
 from project import *
 from .package_storage import installed
 from contextlib import contextmanager
-import msvcrt
 import stat
+from .platform_support import IS_WINDOWS
+
+if IS_WINDOWS:
+    import msvcrt
+else:
+    import fcntl
 
 def ordinary_path(path, *, missing=False):
     """Reject Windows reparse points along a local package path."""
@@ -97,12 +102,18 @@ def locked():
     lock = HOME/"library.lock"
     ordinary_path(lock, missing=True)
     with lock.open("a+b") as f:
-        f.seek(0)
-        msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+        if IS_WINDOWS:
+            f.seek(0)
+            msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:yield
         finally:
-            f.seek(0)
-            msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
+            if IS_WINDOWS:
+                f.seek(0)
+                msvcrt.locking(f.fileno(),msvcrt.LK_UNLCK,1)
+            else:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 def publish(model,source=None,base=None,*,reviewed=None):
     base=base or HOME

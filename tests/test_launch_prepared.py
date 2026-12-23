@@ -7,6 +7,7 @@ from vehicle_runtime import reference_host as host
 from vehicle_runtime.package_status import revision
 
 class LaunchPrepared(unittest.TestCase):
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_stage_only_when_pending_and_reject_running(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp)
@@ -47,6 +48,7 @@ class LaunchPrepared(unittest.TestCase):
             (provider/"resources.tsv").unlink()
             self.assertFalse(host.verified_snapshot(provider,index,{}))
 
+    @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_incomplete_configuration(self):
         with patch.object(host.runners,"require",side_effect=ValueError("Missing component")):
             with self.assertRaisesRegex(ValueError,"Missing component"):

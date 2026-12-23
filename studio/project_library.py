@@ -5,6 +5,16 @@ import shutil
 import tempfile
 import stat
 
+from vehicle_runtime import platform_support
+
+
+def thumbnail_name(file):
+    """Keep existing Windows thumbnail keys, preserving case on POSIX."""
+    path = str(file.absolute())
+    if platform_support.IS_WINDOWS:
+        path = path.casefold()
+    return hashlib.sha256(path.encode()).hexdigest() + ".png"
+
 
 def location(home):
     from project import load
@@ -100,7 +110,7 @@ def migrate(old, new, home):
                     project["source"] = str(new/source.relative_to(old))
                     save(staging/relative,project)
             def thumbnail(file):
-                return home/"Thumbnails"/(hashlib.sha256(str(file.absolute()).casefold().encode()).hexdigest()+".png")
+                return home/"Thumbnails"/thumbnail_name(file)
             # Windows may expose the same directory through an 8.3 alias.
             # Preserve cached thumbnails keyed by either spelling.
             candidates = (thumbnail(path), thumbnail(original_old/relative))
