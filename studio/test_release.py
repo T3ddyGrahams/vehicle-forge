@@ -39,7 +39,17 @@ class ReleaseChecks(unittest.TestCase):
             (work / "COLLECT-00.toc").write_text(repr(([(dll.name, str(dll), "BINARY")],)))
             with self.assertRaisesRegex(ValueError, "origin"):
                 verify(root, [work])
+            with self.assertRaisesRegex(ValueError, "runner-revisions.json"):
+                verify(root, [root])
+            (root / "vehicle_runtime").mkdir()
+            (out / "vehicle_runtime").mkdir()
+            for name in ("runner-revisions.json", "runner-dependencies.json"):
+                (root / "vehicle_runtime" / name).write_bytes(b"{}")
+                (out / "vehicle_runtime" / name).write_bytes(b"{}")
             verify(root, [root])
+            (out / "vehicle_runtime/runner-dependencies.json").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "runner-dependencies.json"):
+                verify(root, [root])
             (out / "extra.dll").touch()
             with self.assertRaisesRegex(ValueError, "Untracked"):
                 verify(root, [root])

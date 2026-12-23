@@ -28,6 +28,11 @@ def verify(root, python_roots):
     actual = {p for p in dist.rglob("*") if p.suffix.lower() in {".exe", ".dll", ".pyd", ".asi"}}
     if not actual or actual != found:
         raise ValueError("Untracked or missing native file in bundle")
+    for name in ("runner-revisions.json", "runner-dependencies.json"):
+        relative = Path("vehicle_runtime") / name
+        bundled = dist / "_internal" / relative
+        if not bundled.is_file() or bundled.read_bytes() != (root / relative).read_bytes():
+            raise ValueError(f"Missing or changed runner metadata in bundle: {name}")
     print("Verified binary origins", len(found))
 
 
