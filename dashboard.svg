@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="693" viewBox="0 0 1000 693" role="img" aria-labelledby="title description">
+<title id="title">Vehicle Forge development progress</title>
+<desc id="description">Implementation completion and distinct native gameplay evidence by category. Read the detailed report for acceptance criteria.</desc>
+<rect x="0.5" y="0.5" width="999" height="692" rx="12" fill="#17212b" stroke="#546577"/>
+<g font-family="Segoe UI, Arial, sans-serif">
+<text x="24" y="31" fill="#f1f7fa" font-size="23" font-weight="650" text-anchor="start">Development progress</text>
+<text x="355" y="31" fill="#76e0d1" font-size="17" font-weight="600" text-anchor="start">66 of 116 criteria met (57%)</text>
+<text x="976" y="31" fill="#a9c1cd" font-size="13" font-weight="400" text-anchor="end">Source b1e9ac99ed77</text>
+<text x="976" y="75" fill="#a9c1cd" font-size="13" font-weight="400" text-anchor="end">Last green CI b1e9ac99ed77</text>
+<text x="24" y="54" fill="#b8cbd7" font-size="14" font-weight="400" text-anchor="start">Implementation = fulfilled criteria  |  Native = gameplay-validated / native-required</text>
+<text x="24" y="75" fill="#a9c1cd" font-size="13" font-weight="400" text-anchor="start">CI cumulative executions: passed | 3,885 passed, 0 failed, 115 skipped (5/5 runs)</text>
+<text x="24" y="104" fill="#76e0d1" font-size="15" font-weight="650" text-anchor="start">Native vehicle functionality</text>
+<text x="24" y="126" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Native vehicle registration</text>
+<text x="488" y="126" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">50%  (2/4)</text>
+<rect x="24" y="135" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="24" y="135" width="155.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="488" y="144" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 2/4</text>
+<text x="24" y="170" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Geometry and LODs</text>
+<text x="488" y="170" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">50%  (2/4)</text>
+<rect x="24" y="179" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="24" y="179" width="155.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="488" y="188" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 1/3</text>
+<text x="24" y="231" fill="#76e0d1" font-size="15" font-weight="650" text-anchor="start">Animation and occupants</text>
+<text x="24" y="253" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Vehicle animations</text>
+<text x="488" y="253" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">60%  (3/5)</text>
+<rect x="24" y="262" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="24" y="262" width="186.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="488" y="271" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 2/4</text>
+<text x="24" y="297" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Steering wheel animation</text>
+<text x="488" y="297" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">80%  (4/5)</text>
+<rect x="24" y="306" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="24" y="306" width="248.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="488" y="315" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 1/2</text>
+<text x="24" y="341" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Seats and occupant positioning</text>
+<text x="488" y="341" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">60%  (3/5)</text>
+<rect x="24" y="350" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="24" y="350" width="186.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="488" y="359" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 2/4</text>
+<text x="24" y="385" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Inverse kinematics and hand placement</text>
+<text x="488" y="385" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">25%  (1/4)</text>
+<rect x="24" y="394" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="24" y="394" width="77.50" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="488" y="403" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 1/4</text>
+<text x="24" y="446" fill="#76e0d1" font-size="15" font-weight="650" text-anchor="start">Import and customization</text>
+<text x="24" y="468" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Tuning and customization</text>
+<text x="488" y="468" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">20%  (1/5)</text>
+<rect x="24" y="477" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="24" y="477" width="62.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="488" y="486" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 0/4</text>
+<text x="24" y="512" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Custom vehicle audio</text>
+<text x="488" y="512" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">0%  (0/2)</text>
+<rect x="24" y="521" width="310" height="9" rx="4.5" fill="#445261"/>
+<text x="488" y="530" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 0/2</text>
+<text x="24" y="556" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">GTA V vehicle import</text>
+<text x="488" y="556" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">50%  (3/6)</text>
+<rect x="24" y="565" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="24" y="565" width="155.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="488" y="574" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 0/3</text>
+<text x="24" y="600" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">GLB/glTF import</text>
+<text x="488" y="600" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">75%  (3/4)</text>
+<rect x="24" y="609" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="24" y="609" width="232.50" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="488" y="618" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 1/2</text>
+<text x="24" y="644" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Existing vehicle editing and replacement</text>
+<text x="488" y="644" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">0%  (0/2)</text>
+<rect x="24" y="653" width="310" height="9" rx="4.5" fill="#445261"/>
+<text x="488" y="662" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 0/2</text>
+<text x="512" y="104" fill="#76e0d1" font-size="15" font-weight="650" text-anchor="start">Visuals and materials</text>
+<text x="512" y="126" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Materials, textures and shaders</text>
+<text x="976" y="126" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">86%  (6/7)</text>
+<rect x="512" y="135" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="512" y="135" width="265.71" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="976" y="144" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 2/3</text>
+<text x="512" y="170" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Lighting and emissive materials</text>
+<text x="976" y="170" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">70%  (7/10)</text>
+<rect x="512" y="179" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="512" y="179" width="217.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="976" y="188" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 5/9</text>
+<text x="512" y="231" fill="#76e0d1" font-size="15" font-weight="650" text-anchor="start">Physics and damage</text>
+<text x="512" y="253" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Wheels and suspension</text>
+<text x="976" y="253" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">50%  (3/6)</text>
+<rect x="512" y="262" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="512" y="262" width="155.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="976" y="271" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 1/4</text>
+<text x="512" y="297" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Handling and driving physics</text>
+<text x="976" y="297" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">50%  (2/4)</text>
+<rect x="512" y="306" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="512" y="306" width="155.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="976" y="315" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 1/3</text>
+<text x="512" y="341" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Collision geometry</text>
+<text x="976" y="341" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">50%  (2/4)</text>
+<rect x="512" y="350" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="512" y="350" width="155.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="976" y="359" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 2/4</text>
+<text x="512" y="385" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Physical damage and deformation</text>
+<text x="976" y="385" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">0%  (0/5)</text>
+<rect x="512" y="394" width="310" height="9" rx="4.5" fill="#445261"/>
+<text x="976" y="403" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 0/5</text>
+<text x="512" y="446" fill="#76e0d1" font-size="15" font-weight="650" text-anchor="start">Studio and compatibility</text>
+<text x="512" y="468" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Donor vehicle compatibility</text>
+<text x="976" y="468" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">60%  (3/5)</text>
+<rect x="512" y="477" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="512" y="477" width="186.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="976" y="486" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 1/3</text>
+<text x="512" y="512" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Runner compatibility</text>
+<text x="976" y="512" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">64%  (7/11)</text>
+<rect x="512" y="521" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="512" y="521" width="197.27" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="976" y="530" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 5/9</text>
+<text x="512" y="556" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Studio functionality and usability</text>
+<text x="976" y="556" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">90%  (9/10)</text>
+<rect x="512" y="565" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="512" y="565" width="279.00" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="976" y="574" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native n/a</text>
+<text x="512" y="600" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Package management and installation</text>
+<text x="976" y="600" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">63%  (5/8)</text>
+<rect x="512" y="609" width="310" height="9" rx="4.5" fill="#445261"/>
+<rect x="512" y="609" width="193.75" height="9" rx="4.5" fill="#5bd3c4"/>
+<text x="976" y="618" fill="#b8cbd7" font-size="12" font-weight="400" text-anchor="end">Native 1/1</text>
+</g>
+</svg>
