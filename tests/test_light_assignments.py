@@ -49,6 +49,117 @@ class LightingEdits(unittest.TestCase):
             with self.assertRaises(ValueError):resolve(self.doc,self.blob,self.cfg)
 
 
+class SourceRearLights(unittest.TestCase):
+    """Rear trim can share its label, atlas and silhouette with an actual lamp."""
+    def scan(self,*,converted=True,signal=True,texture=False,shader="vehicle_mesh",
+             side=-1,channel=3,manual=False,level=None):
+        import numpy as np
+        from light_assignments import analyze_emitters
+        from unittest.mock import patch
+        mats=[{"name":"panel"},
+              {"name":"insert","pbrMetallicRoughness":{"baseColorFactor":[.25,0.,0.,1.]}},
+              {"name":"chip","emissiveFactor":[1.,.04,.01]}]
+        doc=dict(asset={"version":"2.0"},materials=mats,nodes=[],meshes=[],accessors=[],
+                 bufferViews=[],scenes=[dict(nodes=[])])
+        if converted:
+            doc["asset"]["generator"]="Vehicle Forge"
+            doc["extras"]={"sourceModel":"input","sourceLightingVersion":1}
+            mats[1]["extras"]=dict(sourceShader=shader,samplerBindings={
+                "diffusesampler":dict(status="bound" if texture else "missing")})
+            if level is not None:
+                mats[1]["extras"]["vectors"]={"emissiveMultiplier":{"x":str(level)}}
+            mats[2]["extras"]=dict(sourceShader="vehicle_lightsemissive")
+        if texture:
+            mats[1]["pbrMetallicRoughness"]={"baseColorTexture":{"index":0}}
+            doc.update(textures=[{"source":0}],images=[{"uri":"atlas.png"}])
+        raw=bytearray()
+        def add(points):
+            array=np.asarray(points,dtype="<f4")
+            i=len(doc["accessors"])
+            doc["accessors"].append(dict(type="VEC"+str(array.shape[1]),count=len(array),
+                                         componentType=5126,bufferView=i))
+            doc["bufferViews"].append(dict(buffer=0,byteOffset=len(raw),byteLength=array.nbytes))
+            raw.extend(array.tobytes())
+            return i
+        for i in range(3 if signal else 2):
+            x=side if i==2 else -1
+            pts=([[-1,-.5,-2],[1,1.,2],[-1,.5,-2]] if i==0 else
+                 [[.7*x,.31,1.99],[.44*x,.31,1.99],[.7*x,.35,1.99]])
+            a={"POSITION":add(pts)}
+            if converted and i:
+                a["_GTA5_COLOUR0"]=add([[255,255,255,channel if i==2 else (0 if 'emissive' in shader else 255)]]*3)
+            if i==1 and texture:
+                a["TEXCOORD_0"]=add([[.2,.1]]*3)
+                a["TEXCOORD_1"]=add([[.8,.1]]*3)
+            p=dict(material=i,attributes=a)
+            if i==2 and converted:
+                p["extras"]={"gta5LightChannel":channel}
+            doc["nodes"].append(dict(mesh=i,name=["frame","light assembly","source lamp"][i]))
+            doc["meshes"].append(dict(name="group",primitives=[p]))
+            doc["scenes"][0]["nodes"].append(i)
+        doc["buffers"]=[dict(byteLength=len(raw))]
+        cfg=dict(orientation=[0,0,0,1])
+        if manual:
+            cfg["lighting"]=dict(version=1,source=fingerprint(doc,raw),
+                                 changes={"1:0":dict(role="tail",color=[.9,.05,.01],strength=3.,mask="Solid")})
+        with patch("light_assignments.mapped_texture",return_value=solid_png([255,0,0,255])):
+            return analyze_emitters(None,doc,memoryview(raw),cfg,plan(doc),source_doc=doc)
+
+    def test_static_source_artwork_keeps_its_map_without_claiming_an_active_tail_socket(self):
+        for level,want in ((None,1.),(0.,0.),(.64,.64)):
+            with self.subTest(level=level):
+                result=self.scan(texture=True,shader="vehicle_dash_emissive_opaque",level=level)
+                item=result["edits"]["1:0:0"][3]
+                self.assertEqual(item["mask"],"Base color texture")
+                self.assertEqual(item["color"],[1.,1.,1.])
+                self.assertEqual(item["strength"],want)
+                self.assertTrue(item["static"])
+                self.assertFalse(any(l["material"]==1 for l in result["all_emitters"].values()))
+                self.assertEqual(result["lamps"]["2:0:0"]["sourceChannel"],3)
+        data=self.scan(texture=True,shader="vehicle_dash_emissive",manual=True)
+        self.assertEqual(data["edits"]["1:0:0"][3]["mask"],"Solid")
+        self.assertEqual(data["edits"]["1:0:0"][3]["strength"],3.)
+
+    def test_base_artwork_variant_uses_the_colour_uv_including_transform(self):
+        from copy import deepcopy
+        from complex_drawable import compatible_samplers
+        from light_assignments import masked_sources
+        result=self.scan(texture=True,shader="vehicle_dash_emissive_opaque")
+        key="1:0:0"
+        edits={key:result["edits"][key]}
+        tex=dict(index=4,texCoord=1,extensions={"KHR_texture_transform":{"offset":[.5,.1]}})
+        mat=dict(name="decal",pbrMetallicRoughness={"baseColorTexture":tex})
+        rows=plan({"materials":[{"name":"base"},mat]})
+        base=compatible_samplers(mat,rows[1])[0]
+        before=deepcopy(base)
+        appearance=dict(automotive=rows,materials=[{},base])
+        self.assertNotIn(1,masked_sources(edits))
+        slots=apply_edits(appearance,edits,{},set(),{})
+        slot=next(iter(slots[1,0].values()))
+        self.assertEqual(appearance["materials"][slot]["emissiveTexture"],tex)
+        self.assertEqual(appearance["materials"][1],before)
+        self.assertNotIn("emissiveTexture",base)
+        with self.assertRaisesRegex(ValueError,"base color"):
+            apply_edits(dict(automotive=rows[:2],materials=[{},{}]),edits,{},set(),{})
+
+    def test_existing_source_signal_does_not_turn_passive_trim_into_a_second_emitter(self):
+        for tex,shader in ((False,"vehicle_mesh"),(True,"vehicle_mesh"),(True,"vehicle_detail2")):
+            with self.subTest(texture=tex,shader=shader):
+                result=self.scan(texture=tex,shader=shader)
+                self.assertNotIn("1:0:0",result["edits"])
+                self.assertFalse(any(row[1]==1 for row in result["rear"].values()))
+                self.assertEqual(result["lamps"]["2:0:0"]["sourceChannel"],3)
+                self.assertIn("2:0:0",result["edits"])
+
+    def test_preserve_manual_emission_and_uncertain_diffuse_recovery(self):
+        for args in (dict(converted=False),dict(signal=False),dict(channel=1),dict(side=1,channel=4)):
+            with self.subTest(args=args):
+                self.assertIn("1:0:0",self.scan(**args)["edits"])
+        result=self.scan(manual=True)
+        edit,=[item for _,idx,_,item in result["edits"].values() if idx==1]
+        self.assertEqual((edit["role"],edit["color"],edit["strength"]),("tail",[.9,.05,.01],3.))
+
+
 class RearRegions(unittest.TestCase):
     def test_isolate_red_and_high_center_from_other_lamps(self):
         from light_assignments import rear_assignments

@@ -26,25 +26,38 @@ class TextureReferenceTests(unittest.TestCase):
             texture_name_hash(f, 0)
 
     def test_only_exact_previous_cache_is_accepted_and_current_bindings_returned(self):
+        # Only pinned fragments use the migrated legacy record cache.
+        # Generated donors are verified against their own workspace.
+        from donor_profiles import PINS
+        filename = next(iter(PINS))+".zft"
         current = dict(source_sha256="same", drawable=dict(textures=["primary", "last"]))
         previous = dict(source_sha256="same", drawable=dict(textures=["primary"]))
         with TemporaryDirectory() as work:
             folder = Path(work)
-            (folder/"body.zft").touch()
+            (folder/filename).touch()
             index = folder/"resources.json"
             def write(data):
                 index.write_text(json.dumps(dict(schema=1, build="1.0.2.1",
-                                                source=work, records={"body.zft": data})))
+                                                source=work, records={filename: data})))
             with patch("reference_data.settings", return_value=index), patch(
                     "reference_data.extract", side_effect=[current, previous, current, previous, current]):
                 write(previous)
-                self.assertEqual(reference("body.zft")[1], current)
+                # Even a locally supplied record and a file with identical
+                # bytes cannot turn an unknown key into a legacy reference.
+                unknown = "unlisted-vehicle.zft"
+                (folder/unknown).touch()
+                doc = json.loads(index.read_text())
+                doc["records"][unknown] = previous
+                index.write_text(json.dumps(doc))
+                with self.assertRaisesRegex(ValueError, "Missing local reference"):
+                    reference(unknown)
+                self.assertEqual(reference(filename)[1], current)
                 write(dict(previous, drawable={}))
                 with self.assertRaisesRegex(ValueError, "Reference data changed"):
-                    reference("body.zft")
+                    reference(filename)
                 write(dict(previous, source_sha256="different"))
                 with self.assertRaisesRegex(ValueError, "Reference data changed"):
-                    reference("body.zft")
+                    reference(filename)
 
     def test_all_populated_native_slots_are_accounted_for(self):
         root = os.getenv("FORGE_TEST_PHOENIX_DIR")

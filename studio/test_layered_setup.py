@@ -53,30 +53,169 @@ class LayeredSetupTests(unittest.TestCase):
         self.addCleanup(dialog.deleteLater)
         return dialog
 
+    def test_native_install_offers_exact_scope_without_an_adapter_prompt(self):
+        from vehicle_runtime import mod_service
+        target = "lmb-0.8.1"
+        key = self.install(target)
+        row = self.rows[key]
+        pair = dict(path=row["path"], mods=str(self.root / "mods"), runner=target,
+                    runtime="inventory", hostSha256=row["sha256"],
+                    components={"VehicleForge.dll": "a" * 64}, archiveSha256="b" * 64)
+        row.update(native_offer=pair, native_mod=False, native_approved=False)
+        with patch.object(setup, "resources", return_value=("Game", "")):
+            dialog = self.dialog(key)
+            self.assertIn("mods", dialog.hint.text())
+
+            def review(box):
+                self.assertTrue(box.mod)
+                self.assertTrue(box.choice.isHidden())
+                self.assertTrue(box.extra.isHidden())
+                self.assertTrue(box.warning.isHidden())
+                self.assertTrue(box.details.isHidden())
+                box.more.click()
+                box.show_details.click()
+                self.assertEqual(box.cancel.isDefault(), True)
+                self.assertIn(pair["mods"], box.details.toPlainText())
+                for value in (pair["hostSha256"], pair["archiveSha256"], pair["components"]["VehicleForge.dll"]):
+                    self.assertIn(value, box.details.toPlainText())
+                return setup.QDialog.Accepted
+
+            with (patch.object(setup.RunnerInstall, "exec", review),
+                  patch.object(mod_service, "setup") as install,
+                  patch.object(managed_player, "prepare", side_effect=AssertionError)):
+                dialog.begin_setup()
+                dialog.worker.task()
+                self.assertEqual(install.call_args.args, (key, Path(pair["path"]), target))
+                self.assertEqual(install.call_args.kwargs["reviewed"], pair)
+                self.assertFalse(install.call_args.kwargs["repair"])
+
+    def test_selecting_the_alternative_changes_the_budget_and_never_asks_twice(self):
+        from runner_space import compact
+        from vehicle_runtime import mod_service, mod_bundle
+        key = self.install("lmb-0.8.1")
+        row = self.rows[key]
+        row.update(origin_unverified=True, runner_payload=1048576, runner_space=129*1048576,
+                   native_offer=dict(path=row["path"], mods=str(self.root/"mods"), runner=row["profile_id"],
+                   runtime="runtime", hostSha256=row["sha256"], archiveSha256="b"*64, components={}))
+        game = self.root / "Game"
+        game.mkdir()
+        (game/"packs.rpf").write_bytes(b"a"*4096)
+        decisions = []
+        def consent(box):
+            decisions.append(box)
+            self.assertTrue(box.mod)
+            self.assertFalse(box.warning.isHidden())
+            self.assertEqual(box.folder.toolTip(), str(Path(row["path"]).parent))
+            self.assertTrue(box.cancel.isDefault())
+            self.assertFalse(box.install.autoDefault())
+            self.assertIn("Trust", box.install.text())
+            floor = mod_bundle.space_budget([], None, links=False)["required"]
+            self.assertEqual(box.amounts[0][1].text(), compact(floor))
+            self.assertTrue(box.amounts[1][1].isHidden())
+            self.assertFalse(box.details.toPlainText())
+            box.more.click()
+            box.method.setCurrentIndex(box.method.findData(False))
+            self.assertFalse(box.mod)
+            self.assertEqual(box.amounts[0][1].text(), compact(row["runner_space"]))
+            self.assertEqual(box.amounts[1][1].text(), compact(4096))
+            box.show_details.click()
+            self.assertIn(player.LAYERED_PIN, box.details.toPlainText())
+            self.assertNotIn("b"*64, box.details.toPlainText())
+            box.method.setCurrentIndex(box.method.findData(True))
+            self.assertIn("b"*64, box.details.toPlainText())
+            box.method.setCurrentIndex(box.method.findData(False))
+            return setup.QDialog.Accepted
+        with (patch.object(setup, "resources", return_value=(str(game), "")),
+              patch.object(setup.runner_space.game_environment,"destination_for",return_value=self.root/"private"),
+              patch.object(setup.RunnerInstall,"exec",consent),
+              patch.object(QMessageBox,"exec",side_effect=AssertionError),
+              patch.object(mod_service,"setup",side_effect=AssertionError),
+              patch.object(managed_player,"prepare") as prepare):
+            dialog = self.dialog(key)
+            dialog.begin_setup()
+            dialog.worker.task()
+            self.assertEqual(len(decisions), 1)
+            prepare.assert_called_once()
+            self.assertTrue(prepare.call_args.kwargs["layered"])
+
+    def test_low_space_is_visible_only_on_the_affected_method(self):
+        key = self.install("lmb-0.8.1")
+        row = self.rows[key]
+        row.update(runner_payload=4096, runner_space=129*1048576,
+                   native_offer=dict(path=row["path"], mods=str(self.root/"mods")))
+        with (patch.object(setup, "resources", return_value=("", "")),
+              patch.object(setup.runner_space,"available",return_value=65536)):
+            box = setup.RunnerInstall(self.dialog(key),row,mod=True)
+            self.assertFalse(box.install.isEnabled())
+            self.assertFalse(box.low.isHidden())
+            self.assertTrue(box.warning.isHidden())
+            with patch.object(setup.runner_space, "available", return_value=1<<40):
+                box.refresh()
+            self.assertTrue(box.install.isEnabled())
+            self.assertTrue(box.low.isHidden())
+
+    def test_mod_bind_on_game_volume_without_hardlinks_preserves_ready_ui(self):
+        from vehicle_runtime import mod_service
+        key = self.install("lmb-0.8.1", private=True, layered=True)
+        row = self.rows[key]
+        row.update(native_mod=True, native_bound=True, native_offer=dict(mods=str(self.root / "mods")),
+                   game="unconfigured", error="No modded game environment configured")
+        with (patch.object(setup, "resources", return_value=("Game", "")),
+              patch.object(setup, "deployment_error", side_effect=AssertionError),
+              patch.object(mod_service, "bind") as bind,
+              patch.object(setup.RunnerInstall, "exec", side_effect=AssertionError)):
+            dialog = self.dialog(key)
+            self.assertEqual(dialog.task, "bind")
+            self.assertTrue(dialog.manual_binding.isHidden())
+            self.assertTrue(dialog.shortcut.isHidden())
+            self.assertIn("managed", dialog.alternate.text())
+            self.assertFalse(dialog.remove_integration.isHidden())
+            dialog.begin_setup()
+            dialog.worker.task()
+            self.assertEqual(bind.call_args.args[0], key)
+
+    def test_mod_repair_declined_must_not_fall_through_to_managed_install(self):
+        key = self.install("vodka-0.9.0")
+        row = self.rows[key]
+        row.update(native_mod=False, native_repair=True, native_bound=True, native_approved=True,
+                   error="Missing entry point", native_offer=dict(path=row["path"], mods="mods",
+                   runner=row["profile_id"], runtime="runtime", hostSha256=row["sha256"],
+                   archiveSha256="b" * 64, components={}))
+        with (patch.object(setup, "resources", return_value=("Game", "")),
+              patch.object(setup.RunnerInstall, "exec", return_value=setup.QDialog.Rejected),
+              patch.object(managed_player, "prepare", side_effect=AssertionError)):
+            dialog = self.dialog(key)
+            self.assertIn("repair", dialog.next.text())
+            dialog.begin_setup()
+            self.assertIsNone(dialog.worker)
+            self.assertFalse(dialog.maintenance["remove"].isEnabled())
+
     def test_new_original_defaults_to_forge_and_review_follows_selection(self):
         for target, opt_in in (("vodka-0.9.0", True), ("lmb-0.8.1", False)):
             with self.subTest(target=target), patch.object(setup, "resources", return_value=("GameData", "")):
                 key = self.install(target)
                 dialog = self.dialog(key)
                 def review(box):
-                    choice = box.checkBox()
+                    box.more.click()
+                    box.show_details.click()
+                    choice = box.choice
                     self.assertTrue(choice.isChecked())
                     self.assertIn("recommended", choice.text())
-                    self.assertEqual(box.defaultButton(), box.button(QMessageBox.Cancel))
+                    self.assertEqual(box.cancel.isDefault(), True)
                     for enabled in (False, True, opt_in):
                         choice.setChecked(enabled)
-                        self.assertIn("0.9.10" if enabled else "0.9.7", box.text())
+                        self.assertIn("0.9.10" if enabled else "0.9.7", box.runtime.text())
                         self.assertIn("No separate META/XML" if enabled else "readable startup",
-                                      box.informativeText())
-                        self.assertIn(player.LAYERED_URL if enabled else player.URL, box.detailedText())
-                        self.assertIn(player.LAYERED_PIN if enabled else player.PIN, box.detailedText())
-                        self.assertNotIn(player.PIN if enabled else player.LAYERED_PIN, box.detailedText())
+                                      box.details.toPlainText())
+                        self.assertIn(player.LAYERED_URL if enabled else player.URL, box.details.toPlainText())
+                        self.assertIn(player.LAYERED_PIN if enabled else player.PIN, box.details.toPlainText())
+                        self.assertNotIn(player.PIN if enabled else player.LAYERED_PIN, box.details.toPlainText())
                         components = stock_player.FORGE_0910 if enabled else player.UPSTREAM_097
                         self.assertEqual(len(components), 6)
                         for name, digest in components.items():
-                            self.assertIn(f"{name}  {digest}", box.detailedText())
-                    return QMessageBox.Yes
-                with (patch.object(QMessageBox, "exec", review),
+                            self.assertIn(f"{name}  {digest}", box.details.toPlainText())
+                    return setup.QDialog.Accepted
+                with (patch.object(setup.RunnerInstall, "exec", review),
                       patch.object(managed_player, "prepare") as prepare):
                     dialog.begin_setup()
                     dialog.worker.task()
@@ -94,9 +233,9 @@ class LayeredSetupTests(unittest.TestCase):
         with patch.object(setup, "resources", return_value=("", "Select files")):
             dialog = self.dialog(key)
             def cancel(box):
-                box.checkBox().setChecked(True)
-                return QMessageBox.Cancel
-            with patch.object(QMessageBox, "exec", cancel), patch.object(setup, "Work") as work:
+                box.choice.setChecked(True)
+                return setup.QDialog.Rejected
+            with patch.object(setup.RunnerInstall, "exec", cancel), patch.object(setup, "Work") as work:
                 dialog.begin_setup()
                 work.assert_not_called()
             # A missing private copy can leave the original executable selected.
@@ -106,10 +245,11 @@ class LayeredSetupTests(unittest.TestCase):
                 data.update(managedSourceSha256=self.rows[key]["sha256"], originalVfs=True, layeredVfs=layered)
                 save(record, data)
                 def check_repair(box):
-                    self.assertIsNone(box.checkBox())
-                    self.assertIn(player.LAYERED_PIN if layered else player.PIN, box.detailedText())
-                    return QMessageBox.Cancel
-                with patch.object(QMessageBox, "exec", check_repair):
+                    self.assertTrue(box.choice.isHidden())
+                    box.show_details.click()
+                    self.assertIn(player.LAYERED_PIN if layered else player.PIN, box.details.toPlainText())
+                    return setup.QDialog.Rejected
+                with patch.object(setup.RunnerInstall, "exec", check_repair):
                     dialog.begin_setup()
                     self.assertIsNone(dialog.worker)
 
@@ -199,12 +339,13 @@ class LayeredSetupTests(unittest.TestCase):
                     control.click()
                     dialog.worker.run()
                 def review(box):
-                    self.assertIsNone(box.checkBox())
-                    self.assertIn(expected, box.text())
-                    self.assertIn("separate profile", box.informativeText())
-                    self.assertIn(player.LAYERED_PIN if required else player.PIN, box.detailedText())
-                    return QMessageBox.Cancel
-                with patch.object(QMessageBox, "exec", review):
+                    self.assertTrue(box.choice.isHidden())
+                    box.show_details.click()
+                    self.assertIn(expected, box.runtime.text())
+                    self.assertIs(box.layered, required)
+                    self.assertIn(player.LAYERED_PIN if required else player.PIN, box.details.toPlainText())
+                    return setup.QDialog.Rejected
+                with patch.object(setup.RunnerInstall, "exec", review):
                     dialog.alternate_opened()
                 self.assertEqual(dialog.key, other)
                 self.assertIn(expected, dialog.combo.currentText())
@@ -241,7 +382,7 @@ class LayeredSetupTests(unittest.TestCase):
               patch.object(setup, "deployment_error", return_value=""),
               patch.object(runners, "require") as require,
               patch.object(runners, "add_alternate", return_value=other),
-              patch.object(QMessageBox, "exec") as approve):
+              patch.object(setup.RunnerInstall, "exec") as approve):
             dialog = self.dialog(key)
             dialog.open_alternate()
             dialog.worker.run()

@@ -25,11 +25,16 @@ class TransformView(View):
         p=self.matrix.map(QVector3D(*v))
         return np.array([(1+p.x())*self.width()/2,(1-p.y())*self.height()/2])
 
+    def _active_targets(self):
+        names=getattr(self,"cabin_targets",None)
+        if names is None:return self.targets
+        return {key:self.targets[key] for key in names if key in self.targets}
+
     def paintGL(self):
         super().paintGL()
         self.axes=[]
         self.planes=[]
-        if not self.targets or not hasattr(self,"matrix"):return
+        if not self.targets or not hasattr(self,"matrix") or not getattr(self,"cabin_handles",True):return
         from OpenGL import GL as g
         g.glMatrixMode(g.GL_PROJECTION)
         g.glLoadIdentity()
@@ -42,14 +47,14 @@ class TransformView(View):
             for a in np.arange(48)*np.pi/24:
                 g.glVertex2f(*(c+r*np.array([np.sin(a),np.cos(a)])))
             g.glEnd()
-        for name,v in self.targets.items():
+        for name,v in self._active_targets().items():
             g.glColor3f(*((1,.95,.6) if name==self.selected else (.3,1,.9)))
             ring(self.project(v),7)
-        if self.selected in self.targets and not getattr(self,"emitter_locked",False):
+        if self.selected in self._active_targets() and not getattr(self,"emitter_locked",False):
             v=self.targets[self.selected]
             center=self.project(v)
             for i,color in enumerate(((1,.25,.24),(.22,1,.48),(.27,.57,1))):
-                distance = .05/np.linalg.norm(self.basis[i]) if getattr(self,"emitter_edit",False) or self.selected in ("left","right") else .05
+                distance = .05/np.linalg.norm(self.basis[i]) if getattr(self,"emitter_edit",False) or hasattr(self,"seat_units") else .05
                 delta=self.project(v+self.basis[i]*distance)-center
                 length=np.linalg.norm(delta)
                 if length<1:continue
@@ -81,18 +86,13 @@ class TransformView(View):
         g.glEnable(g.GL_DEPTH_TEST)
 
     def mousePressEvent(self,e):
-        self.setFocus()
-        self.prev=e.position()
-        if e.button()!=Qt.LeftButton:return
-        p=np.array(e.position().toTuple())
-        if getattr(self,"lighting",None) and not getattr(self,"emitter_edit",False) and hasattr(self,"matrix"):
-            self.lighting.pick(p,bool(e.modifiers() & Qt.ControlModifier))
+        super().mousePressEvent(e)
+        if self._pressed != Qt.LeftButton or self.drag or not getattr(self,"cabin_handles",True):
             return
-        hits = [name for name,v in self.targets.items() if np.linalg.norm(p-self.project(v))<9]
-        if hits:
-            # Cycle coincident lamp joints, including linked low/high beams.
-            cycle = getattr(self,"emitter_edit",False) and self.selected in hits
-            self.pick(hits[(hits.index(self.selected)+1)%len(hits)] if cycle else hits[0])
+        p=np.array(e.position().toTuple())
+        if getattr(self,"lighting",None) and not getattr(self,"emitter_edit",False):
+            return
+        if self._targets_at(p):
             return
         for center,axes,inverse in self.planes:
             if np.linalg.norm(p-center)<6:
@@ -111,6 +111,24 @@ class TransformView(View):
             elif getattr(self,"allow_pitch",False) and abs(radius-63)<6:
                 self.drag=(p,c,self.read_value(),4)
 
+    def _targets_at(self,p):
+        if not getattr(self,"cabin_handles",True):return []
+        return [name for name,v in self._active_targets().items() if np.linalg.norm(p-self.project(v))<9]
+
+    def click_at(self,position,add):
+        p=np.array(position.toTuple())
+        if getattr(self,"lighting",None) and not getattr(self,"emitter_edit",False) and hasattr(self,"matrix"):
+            self.lighting.pick(p,add)
+            return
+        hits=self._targets_at(p)
+        if hits:
+            cycle=getattr(self,"emitter_edit",False) and self.selected in hits
+            self.pick(hits[(hits.index(self.selected)+1)%len(hits)] if cycle else hits[0])
+        elif getattr(self,"lighting",None) and hasattr(self,"matrix"):
+            self.lighting.pick(p,add)
+        elif not getattr(self,"emitter_edit",False):
+            super().click_at(position,add)
+
     def mouseMoveEvent(self,e):
         if self.drag:
             origin,unit,start,i=self.drag
@@ -123,7 +141,7 @@ class TransformView(View):
             if e.modifiers()&Qt.ShiftModifier:amount*=.1
             if e.modifiers()&Qt.ControlModifier:
                 step=self.degrees if i in (3,4) else self.snap
-                if self.selected in ("left","right") and i!=3 and hasattr(self,"seat_units"):
+                if not getattr(self,"emitter_edit",False) and i not in (3,4) and hasattr(self,"seat_units"):
                     step=step*self.seat_units[list(i) if isinstance(i,tuple) else i]
                 if getattr(self,"emitter_edit",False) and i not in (3,4):
                     fit=self.lighting.emitters.placement
@@ -133,11 +151,6 @@ class TransformView(View):
             value=start.copy()
             value[list(i) if isinstance(i,tuple) else i]+=amount
             self.write_value(value,False)
-        elif e.buttons() & (Qt.MiddleButton|Qt.RightButton):
-            delta=e.position()-self.prev
-            self.prev=e.position()
-            self.pan+=np.array([delta.x(),-delta.y()])*self.span*2/self.height()
-            self.update()
         else:super().mouseMoveEvent(e)
 
     def finish(self,cancel=False):
@@ -148,18 +161,23 @@ class TransformView(View):
             elif cancel:self.write_value(old,False)
             else:self.record(old)
 
-    def mouseReleaseEvent(self,e):self.finish()
+    def mouseReleaseEvent(self,e):
+        if self.drag:
+            self.cancel_gesture()
+            self.finish()
+        else:
+            super().mouseReleaseEvent(e)
 
     def keyPressEvent(self,e):
         key=e.key()
-        if key==Qt.Key_Escape:self.finish(True);return
+        if key==Qt.Key_Escape:self.cancel_gesture();self.finish(True);return
         if key in (Qt.Key_Return,Qt.Key_Enter):self.finish();return
         if self.drag:return
         if key==Qt.Key_Z and e.modifiers()&Qt.ControlModifier:
             target=self if getattr(self,"emitter_edit",False) else getattr(self,"lighting",None) or self
             target.history(bool(e.modifiers()&Qt.ShiftModifier))
             return
-        if self.selected not in self.targets:return super().keyPressEvent(e)
+        if self.selected not in self._active_targets() or not getattr(self,"cabin_handles",True):return super().keyPressEvent(e)
         if key==Qt.Key_F:
             pt=self.project(self.targets[self.selected])
             self.pan+=np.array([self.width()/2-pt[0],pt[1]-self.height()/2])*2*self.span/self.height()

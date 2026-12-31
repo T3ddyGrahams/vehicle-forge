@@ -57,6 +57,40 @@ class CollisionFit(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"detail levels"):
                 compare_levels([base,different,base])
 
+    def test_external_tyres_use_every_axle_and_do_not_mutate_either_box(self):
+        from collision_fit import include_catalogue_tyres
+        from wheel_fit import Mount
+        visible = np.array([[-.84,-1.9,-.3],[.84,1.9,.94]])
+        col = np.array([[-1.,-2.,-.8],[1.,2.,1.]])
+        before = visible.copy()
+        positions, mounts = {}, {}
+        for axle, y, z, track, radius, width in (
+                ("f",1.3,-.25,1.6,.38,.2),("r",-1.56,-.27,1.54,.46,.32),
+                ("m1",-.3,-.25,1.5,.4,.3),("m1_inr",-.3,-.25,1.22,.44,.28)):
+            for side, sign in (("l",-1),("r",1)):
+                positions["wheel_"+side+axle] = [sign*track*.5,y,z]
+                mounts[side+axle] = Mount(width,radius,.14,.25,.02,.16)
+        n, outer, filled = include_catalogue_tyres((12,col,visible),mounts,positions)
+        self.assertEqual(n,12)
+        self.assertIs(col,outer)
+        np.testing.assert_array_equal(visible,before)
+        np.testing.assert_allclose(filled,[[-.93,-2.02,-.73],[.93,1.9,.94]])
+        self.assertAlmostEqual(offsets(outer,filled)["bottom"],.07)
+
+    def test_rotated_pair_projects_width_separately_and_needs_valid_centres(self):
+        from collision_fit import include_catalogue_tyres
+        from wheel_fit import Mount
+        level = (2,np.zeros((2,3)),np.zeros((2,3)))
+        mounts = dict.fromkeys(("lr","rr"),Mount(.2,.4,.1,.2,0.,0.))
+        positions = {"wheel_lr":np.array([-.8,-.6,0]),"wheel_rr":np.array([.8,.6,0])}
+        _,_,filled = include_catalogue_tyres(level,mounts,positions)
+        np.testing.assert_allclose(filled,[[-1.12,-.98,-.4],[1.12,.98,.4]])
+        positions["wheel_lr"] = positions["wheel_rr"]
+        with self.assertRaisesRegex(ValueError,"axle"):
+            include_catalogue_tyres(level,mounts,positions)
+        with self.assertRaisesRegex(ValueError,"paired wheel"):
+            include_catalogue_tyres(level,mounts,{})
+
     def test_clearance(self):
         import import_rules
         import project

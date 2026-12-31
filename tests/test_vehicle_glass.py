@@ -47,6 +47,30 @@ class VehicleGlass(unittest.TestCase):
         self.f = fixture()
         self.windows = read_windows(self.f.v)
 
+    def test_fixed_roof_and_trim_cannot_be_taken_by_fallback_on_the_same_material(self):
+        from vehicle_glass import planned_windows
+        links = {34:"windscreen",35:"windscreen_r",43:"window_lf"}
+        source = part(0,2,4)
+        source[2]["_stationaryGlass"] = [True]*6+[False]*12
+        result, slots = planned_windows([source], self.f, 1, BONES, self.windows,
+                                        lambda item:item,links)
+        self.assertEqual(set(slots),{35,43})
+        self.assertEqual(sum(len(item[3]) for item in result),18)
+        remaining, = [item for item in result if item[4]==0]
+        self.assertEqual(remaining[0],source[0][:6])
+
+    def test_an_incompatible_joint_cannot_recapture_an_unbound_cabin_pane(self):
+        from vehicle_glass import planned_windows
+        links = {34:"windscreen",35:"windscreen_r",43:"window_lf"}
+        for excluded in ((),("windscreen_r",),("windscreen_r","window_lf")):
+            result,slots = planned_windows([part(0,2,4)], self.f, 1, BONES, read_windows(self.f.v),
+                                           lambda item:item,links,excluded=excluded)
+            self.assertEqual(set(slots), {k for k,v in links.items() if v not in excluded})
+            self.assertEqual(sum(len(x[3]) for x in result),18)
+            for child,idx in slots.items():
+                self.assertEqual(result[idx][4],BONES[links[child]])
+            self.assertEqual(sum(len(x[3]) for x in result if x[4]==0),6*len(excluded))
+
     def compile(self, *items):
         result, slots = bind_windows(items, self.f, 1, BONES, self.windows, lambda item:item)
         write_windows(self.f.v, self.windows, slots)
@@ -123,7 +147,7 @@ class VehicleGlass(unittest.TestCase):
         def geometry(points, *args):
             return writer.geom, (tuple(map(min,zip(*points))), tuple(map(max,zip(*points))))
         with patch.object(writer,"geometry",geometry), patch("complex_drawable.parts",return_value=items):
-            count = writer.replace({}, b"", {}, {"drawable":{"skeleton":skeleton}}, 0)
+            count = writer.replace({}, b"", {}, {"drawable":{"skeleton":skeleton, "shaders":[]}}, 0)
         self.assertEqual(count, expected_count)
         return writer
 

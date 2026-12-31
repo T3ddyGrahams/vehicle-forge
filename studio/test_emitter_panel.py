@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,10 @@ from main import Studio
 class EmitterTests(unittest.TestCase):
     def setUp(self):
         self.app = QApplication.instance() or QApplication([])
+        settings = patch("reference_data.settings")
+        self.addCleanup(settings.stop)
+        self.settings = settings.start()
+        self.settings.return_value.is_file.return_value = False
         with patch("main.runners.detect"):
             self.host = h = Studio()
         h.setAttribute(Qt.WA_DontShowOnScreen)
@@ -62,10 +67,35 @@ class EmitterTests(unittest.TestCase):
                 emitter_panel.anchors(self.host)
             ref.assert_called_once_with("deviant.zft")
 
+    @unittest.skipUnless(os.getenv("FORGE_TEST_PHOENIX_DIR"), "local native vehicle references")
+    def test_verified_optional_contacts_are_dormant_until_edited(self):
+        from emitter_layout import JOINTS
+        from reference_data import extract
+
+        def reference(name):
+            path = Path(os.environ["FORGE_TEST_PHOENIX_DIR"]) / name
+            return path, extract(path)
+
+        self.settings.return_value.is_file.return_value = True
+        self.host.p["config"]["donor"] = "phoenix"
+        with patch("reference_data.reference", side_effect=reference):
+            self.e.start()
+            self.assertTrue(self.e.records, self.e.note.text())
+            optional = {"interiorlight", "platelight", "indicator_lm", "indicator_rm"}
+            self.assertEqual({row[0] for row in self.e.records.values()}, set(JOINTS) | optional)
+            for name in optional:
+                record = self.e.records["joint:" + name]
+                self.assertEqual(record[3], "Optional donor joint")
+            self.e.pick("joint:indicator_lm")
+            self.assertEqual(self.e.peer(), "joint:indicator_rm")
+            self.assertFalse(self.e.fields[3].isEnabled())
+            self.assertNotIn("Offline estimate", self.e.note.text())
+
     def test_all_markers_and_suspend_single_override(self):
         e,v = self.e,self.v
         from emitter_layout import JOINTS
         self.assertEqual({row[0] for row in e.records.values()},set(JOINTS))
+        self.assertIn("Offline estimate",e.note.text())
         for key in e.records:
             e.pick(key)
             self.assertEqual(v.selected,key)
@@ -92,6 +122,7 @@ class EmitterTests(unittest.TestCase):
             return QMouseEvent(kind,pos,pos,Qt.LeftButton,Qt.LeftButton,Qt.NoModifier)
         c = coords[other]
         v.mousePressEvent(event(QEvent.MouseButtonPress,*c))
+        v.mouseReleaseEvent(event(QEvent.MouseButtonRelease,*c))
         self.assertEqual(v.selected,other)
         v.axes=[(0,c,np.array([72.,0.]),np.array([200.,0.]))]
         v.mousePressEvent(event(QEvent.MouseButtonPress,*(c+[25,0])))

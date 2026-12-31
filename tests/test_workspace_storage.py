@@ -84,7 +84,7 @@ class WorkspaceStorage(unittest.TestCase):
         with patch("vehicle_runtime.reference_host.idle") as idle:
             storage.cleanup_idle(self.home)
         self.assertEqual({call.args[0]["process"] for call in idle.call_args_list},
-                         {"vodka.exe", "larp.exe", "game_scarlett_master.exe", "synthetic.exe"})
+                         {"vodka.exe", "larp.exe", "darner.exe", "game_scarlett_master.exe", "synthetic.exe"})
 
     def test_cleanup_removes_only_identical_copies_after_activation(self):
         original=self.home/"Projects/car.glb"
@@ -294,6 +294,33 @@ class WorkspaceStorage(unittest.TestCase):
         self.assertEqual((backup/"provider/original").read_bytes(),b"keep")
         self.assertEqual(archive.read_bytes(),new)
         self.assertEqual((provider/"startup.deflate").read_bytes(),new)
+
+    def test_storage_review_reads_native_binding_without_guessing_an_archive(self):
+        game = self.base/"Original"
+        project.save(self.profile/"multi-host.json", dict(nativeMod=True, sharedGameSource=str(game)))
+        locations = storage.review_locations(self.home, self.home)
+        self.assertIn(("game", self.profile.parent.name[:8], game), locations)
+        self.assertIn(("native", self.profile.parent.name[:8], None), locations)
+        self.assertFalse(any(row.kind == "private" for row in locations))
+        self.assertFalse(game.exists())
+
+    def test_storage_review_follows_profile_store_settings_without_creating_folders(self):
+        key = self.profile.parent.name
+        external = self.base/"Offline drive"
+        generation = ".vf-installed-" + "7"*32
+        project.save(self.home/"project-library.json", dict(directory=str(external/"Projects")))
+        store = external/generation/key
+        project.save(self.home/"package-storage.json",
+                     dict(schema=1, directory=str(external/"Builds"), generation=generation, stores={key:str(store)}))
+        project.save(self.profile/"runner.json", dict(label="Direct", nativeMod=True,
+                     executable=str(external/"Runner"/"run.exe"), mods=str(external/"Runner"/"mods")))
+        project.save(self.profile/"multi-host.json", dict(nativeMod=True, sharedGameSource=str(external/"Game")))
+        locations = storage.review_locations(self.home, self.home)
+        self.assertIn(("projects", "", external/"Projects"), locations)
+        self.assertIn(("builds", "", external/"Builds"), locations)
+        self.assertIn(("store", key[:8], store), locations)
+        self.assertIn(("native", "Direct", external/"Runner"/"mods"), locations)
+        self.assertFalse(external.exists())
 
     def test_conflicts_and_corruption(self):
         (self.profile/"Installed/example/example.zft").write_bytes(b"bad")

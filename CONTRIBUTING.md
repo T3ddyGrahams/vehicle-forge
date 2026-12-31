@@ -27,3 +27,11 @@ Fork this repository on GitHub, create a topic branch from the current `main` br
 AI-assisted contributions are welcome. Review and understand the entire change, verify any generated claims, and test the behavior before submitting. Be ready to explain your implementation and its trade-offs.
 
 Contribute only code and assets you have rights to submit under this repository's [GPL-3.0-only license](LICENSE). Preserve upstream notices and attribute adapted code. Keep proprietary game resources, extracted data, private paths, credentials and generated binaries out of commits, screenshots and logs.
+
+## Alpha contributions
+
+Start from the current default branch. Keep runner discovery separate from execution and preserve prior profiles. Include a small synthetic regression for the behavior you change. Explain how to reproduce it and which native checks remain open. See [the build guide](docs/BUILD.md) and [security policy](SECURITY.md).
+
+### Alpha review
+
+Use the [runner evidence levels](README.md#supported-runners) when reporting compatibility. Record the title, host, runtime, integration route and the last step actually observed. Use synthetic fixtures or the included example. Include a test that would fail on the old behavior. Keep update fixtures, generated installers and signing material out of contributions.

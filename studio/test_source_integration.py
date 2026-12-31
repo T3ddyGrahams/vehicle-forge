@@ -15,6 +15,26 @@ class SourceIntegration(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.root=Path(self.folder.name)
 
+    def test_gta_import_and_legacy_reopen_share_safe_id_without_source_rename(self):
+        from gta5_convert import make_project
+        src=project.ROOT/"tests/fixtures/panel_vehicle/panel_vehicle.glb"
+        for edition in ("Legacy","Enhanced"):
+            info=dict(sourceModel="17roadster",edition=edition,
+                      vehicle=dict(gameName="Roadster",handlingId="17ROADSTER"))
+            p=make_project(src,info)
+            self.assertEqual((p["model"],p["name"]),("roadster_17","Roadster"))
+            self.assertEqual(p["gta5"]["sourceModel"],"17roadster")
+            self.assertEqual(p["gta5"]["vehicle"]["handlingId"],"17ROADSTER")
+            p["model"]=info["sourceModel"]
+            p["identityOrigins"]["model"]="Inferred / display name"
+            path=self.root/"old.vehicle"
+            project.save(path,p)
+            before=path.read_bytes()
+            opened=read_document(path)[2]
+            self.assertEqual(opened["model"],"roadster_17")
+            self.assertEqual(opened["gta5"],info)
+            self.assertEqual(path.read_bytes(),before)
+
     def test_import_publishes_only_a_complete_pair(self):
         for interrupt in (True,False):
             with tempfile.TemporaryDirectory(dir=self.root) as tmp:

@@ -29,17 +29,18 @@ if __name__ == "__main__":
         from qt_appdata import configure_identity
         from PySide6.QtGui import QSurfaceFormat
         from PySide6.QtWidgets import QApplication
-        from design import THEME
+        from design import install_theme
         configure_identity()
         fmt = QSurfaceFormat()
         fmt.setVersion(2, 1)
         fmt.setDepthBufferSize(24)
-        fmt.setSamples(4)
+        from studio_settings import antialias_samples
+        fmt.setSamples(4 if _verify_offline else antialias_samples())
         QSurfaceFormat.setDefaultFormat(fmt)
         app = QApplication(sys.argv)
-        app.setStyle("Fusion")
-        app.setStyleSheet(THEME)
-        app.setApplicationVersion("0.1.0-dev.1")
+        install_theme(app)
+        from vehicle_runtime.app_release import VERSION
+        app.setApplicationVersion(VERSION)
         # The isolated UI self-check has no runner, encoder or player setup.
         if sys.platform == "win32" and not _verify_offline:
             from runtime_terms import start_windows_session
@@ -73,7 +74,7 @@ if __name__=="__main__" and sys.argv[1:2] in (["--build"],["--startup"]):
 
 sys.path.insert(0,str(ROOT))
 from vehicle_runtime import library,reference_host,runners
-from viewport import View,scene
+from viewport import View,scene,preview_config as view_config
 from automotive import ROLES
 from donor_selection import DonorDialog, donor_box
 from PySide6.QtWidgets import *
@@ -82,7 +83,15 @@ from PySide6.QtGui import QColor,QFont,QShortcut,QKeySequence
 
 from first_launch import setup,first_run
 from design import disclosure
+from editor_widgets import Caption, InfoRows, TaskHint
 from workspace import Workspace, THEME as STYLE, installed_item, confirm_removal
+from project_sections import Page
+
+def wheel_choice(cfg):
+    if cfg.get("wheel_source")=="imported" and cfg.get("retain_native_tyres"):
+        return "mixed"
+    return cfg.get("wheel_source","native")
+
 
 def panel(vertical=True):
     w=QWidget()
@@ -115,12 +124,13 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         if choose_folder and dialog.controls.isEnabled():
             QTimer.singleShot(0, lambda: dialog.browse("directory"))
         dialog.exec()
-        self.requirements.setText("Recheck native prerequisites after changing resources.")
+        self.ready_snapshot=None
+        self.requirements.setText("")
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Vehicle Forge Studio")
-        forge_menu = self.menuBar().addMenu("Vehicle Forge")
+        self.forge_menu=forge_menu=QMenu("Vehicle Forge",self)
         forge_menu.addAction("Local setup...", lambda: setup(self))
         from support_report import preview
         forge_menu.addAction("Preview support report...", lambda: preview(self))
@@ -141,82 +151,52 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         root,col=panel()
         self._test_settings=_verify_offline
         split=self.shell(root,col)
-        center,c=panel()
-        split.addWidget(center)
-        title,t=panel(False)
-        self.name=label("New vehicle","head")
-        self.name.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
-        t.addWidget(self.name,1)
-        self.lod=QComboBox()
-        self.lod.addItems(["Source","High • fitted","Medium • fitted","Distant • fitted"])
-        self.lod.activated.connect(self.preview)
-        t.addWidget(self.lod)
-        views=QComboBox()
-        views.addItems(["Perspective","Front","Rear","Left","Top","Right"])
-        views.activated.connect(self.camera)
-        t.addWidget(views)
-        reset=action(t,"Reset",self.reset)
-        reset.setToolTip("Frame vehicle")
-        c.addWidget(title)
-        from transform_view import TransformView
-        self.view=TransformView()
-        self.view.setMinimumSize(240,128)
-        self.view.setToolTip("Drag to orbit · Scroll to zoom · Double-click to frame · F11 for viewport only")
-        c.addWidget(self.view,1)
-        display=QHBoxLayout()
-        self.shading=QComboBox()
-        self.shading.addItems(["Material Preview","Solid","Wireframe"])
-        self.shading.setToolTip("Viewport shading only")
-        self.shading.currentIndexChanged.connect(self.display_mode)
-        display.addWidget(self.shading)
-        self.emissive=QCheckBox("Emission")
-        self.emissive.setChecked(True)
-        self.emissive.toggled.connect(self.toggle_emission)
-        display.addWidget(self.emissive)
-        display.addStretch()
-        self.map_warning=action(display,"Texture log",self.texture_log)
-        self.map_warning.hide()
-        c.addLayout(display)
-        self.stats=label("Import a GLB or glTF to begin")
-        c.addWidget(self.stats)
-        self.stats.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+        from editor_chrome import ViewportChrome
+        self.chrome=ViewportChrome(self,split)
         self.init_inspector()
         self.fields={}
         self.sections=[]
-        for tab in ["Identity","Materials","Components","Profile","Handling & Physics"]:
+        for tab in ["Identity","Materials","Components","Profile","Handling","Engine Sound"]:
             body=self.page(tab)
             if tab=="Identity":
+                from import_dialog import diagnostics
+                self.import_snapshot=None
+                self.import_health=TaskHint()
+                self.import_health.setToolTip("Fit checks cover the model. Test driving and damage in the game.")
+                readiness=disclosure(body,"Project checks",True)
+                readiness.addWidget(self.import_health)
+                review=action(readiness,"Review fit and components…",lambda:diagnostics(self))
+                review.setToolTip("See issues by severity, highlight individual parts and open their controls (Ctrl+Shift+D).")
+                self.project_state=label("")
+                self.project_state.setTextFormat(Qt.PlainText)
+                readiness.addWidget(self.project_state)
                 form=QFormLayout()
                 form.setVerticalSpacing(8)
-                body.addLayout(form)
+                disclosure(body,"Vehicle identity",True).addLayout(form)
                 package=QFormLayout()
                 package.setVerticalSpacing(8)
                 disclosure(body,"Package details").addLayout(package)
                 for k,s in zip("name manufacturer modelName modelYear variant model category author license version description".split(),
                     ["Display name","Manufacturer","Model","Model year","Variant / trim","Internal ID","Class label","Author","License","Version","Description"]):
                     self.fields[k]=v=QLineEdit()
-                    (package if k in ("category","author","license","version","description") else form).addRow(s,v)
+                    (package if k in ("model","category","author","license","version","description") else form).addRow(s,v)
                     v.setAccessibleName(s)
                     if k=="model":
                         self.hash=label("")
                         v.textChanged.connect(lambda val:self.hash.setText("0x"+model_hash(val)))
                         package.addRow("Model hash",self.hash)
-                        v.setToolTip("The game identifies installations by this ID. Change it to create a separate vehicle.")
+                        from editor_help import tip
+                        v.setToolTip(tip("Internal ID"))
                 self.identity_tools(disclosure(body,"Detect or restore metadata"))
-                self.source=label("")
-                body.addWidget(self.source)
+                self.source=Caption("Source","eyebrow")
+                self.source.setTextFormat(Qt.PlainText)
+                self.source.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             elif tab=="Materials":
-                self.material=QComboBox()
-                body.addWidget(self.material)
-                self.material.activated.connect(self.show_material)
-                self.props=label("")
-                body.addWidget(self.props)
-                self.override=QComboBox()
-                self.override.addItems(["Automatic",*sorted(ROLES)])
-                self.override.activated.connect(self.apply_role)
-                body.addWidget(self.override)
-                self.notes=label("")
-                body.addWidget(self.notes)
+                from material_controls import menu
+                self.material=menu("Find a material by name or number", searchable=True)
+                self.material.activated.connect(self.select_material)
+                from material_editor import MaterialEditor
+                self.material_editor=MaterialEditor(self,body)
             elif tab=="Components":
                 from startup_family import ATTACHMENTS, PHOENIX_INDUCTION
                 base=body
@@ -225,179 +205,137 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
                     base.addWidget(widget)
                     self.sections.append((widget,pages))
                     return box
-                body=group(5)
-                body.addWidget(label("WHEEL SOURCE"))
-                self.wheel_source=QComboBox()
+                body=group(Page.WHEELS)
+                body.addWidget(label("Wheel source","eyebrow"))
+                from material_controls import menu
+                self.wheel_source=menu("Wheel source")
                 self.wheel_source.addItem("Use imported wheels","imported")
                 self.wheel_source.addItem("Use donor wheels","native")
+                self.wheel_source.addItem("Imported rims with donor tyres","mixed")
+                self.wheel_source.setToolTip(
+                    "Imported wheels keep compatible donor parts where needed. Mixing tyres requires separate rims.")
                 self.wheel_source.activated.connect(self.change_wheel_source)
                 body.addWidget(self.wheel_source)
                 self.wheel_note=label("")
                 body.addWidget(self.wheel_note)
-                action(body,"Auto Detect && Fit Wheels",lambda:self.configure_vehicle("wheels"))
-                body=group(4)
-                self.show_occupants=QCheckBox("Show Occupants")
-                self.show_occupants.setChecked(True)
-                self.seat_status=label("")
-                body.addWidget(self.show_occupants)
-                body.addWidget(self.seat_status)
-                action(body,"Auto Fit All Seats",lambda:self.configure_vehicle("seats"))
-                action(body,"Auto Fit Driver Seat · left",lambda:self.configure_vehicle("left"))
-                action(body,"Auto Fit Passenger Seat · right",lambda:self.configure_vehicle("right"))
-                action(body,"Reset to Detected Position",lambda:self.configure_vehicle("detected"))
-                body=group(4,5)
-                self.guides=QCheckBox("Source guides • axles, wheels, seats")
-                self.guides.toggled.connect(lambda _:self.preview() if self.p else None)
-                body.addWidget(self.guides)
+                action(body,"Fit wheels",lambda:self.configure_vehicle("wheels"))
+                from part_inspectors import compare_action
+                self.wheel_measurements=InfoRows()
+                self.wheel_measurements.setToolTip("Diameter and width in the units of the source model.")
+                body.addWidget(self.wheel_measurements)
+                compare_action(self,body,"wheels","Wheel fit in 3D…")
+                compare_action(self,body,"suspension","Suspension travel…")
+                body=group(Page.INTERIOR)
+                motion=group(Page.ANIMATIONS)
+                from panel_preview import PanelPreview
+                self.panel_preview=PanelPreview(self,motion)
+                from motion_panel import edit as edit_motion
+                action(motion,"Panel assignments and pivots…",lambda:edit_motion(self,role=self.panel_preview.active_role())).setToolTip(
+                    "Edit the hinge for export. The donor sets opening angles and window travel in game.")
+                compare_action(self,motion,"glass","Window movement in 3D…")
+                from occupant_panel import SeatPanel
+                self.seats_panel=SeatPanel(self,body,action,label)
+                body=group(Page.INTERIOR,Page.WHEELS)
+                self.guides=QCheckBox("Show editing guides")
                 import anchor_editor
-                anchor_editor.install(self,body)
-                self.show_occupants.toggled.connect(lambda _:anchor_editor.toggle_occupants(self))
-                body.addWidget(label("Drag XYZ or use arrows • Shift fine / Ctrl coarse • Ctrl+Z undo"))
-                body=group(4)
-                self.occupant=QComboBox()
-                self.occupant.addItem("Template layout",None)
-                self.occupant.addItem("Supercar layout · experimental","super_low")
-                self.occupant.addItem("Schafter3 layout · experimental","schafter3")
-                body.addWidget(self.occupant)
-                self.apply_seats=QCheckBox("Fit native seats")
-                self.apply_seats.setToolTip("Use edited anchors when available and fit the remaining seats automatically.")
-                body.addWidget(self.apply_seats)
-                body.addWidget(label("Steering animation is independent of seat fitting. XYZ overrides detected targets. Seat yaw is preview-only because the native animation determines occupant heading."))
+                self.guides.setToolTip("Edit anchor points on the source model.")
+                self.guides.toggled.connect(lambda _:anchor_editor.refresh_guides(self) if self.p else None)
+                body.addWidget(self.guides)
+                from wheel_panel import WheelPanel
+                self.wheel_panel=WheelPanel(self,body)
+                anchor_editor.install(self,disclosure(body,"Precise movement"))
+                body=group(Page.INTERIOR)
                 body=disclosure(body,"Seat and steering coordinates")
-                body.addWidget(label("Seat position · X, Y, Z, yaw (°)"))
+                body.addWidget(label("Seat position and heading"))
                 self.seat_fields={}
                 for side in ("left","right"):
                     field=QLineEdit()
-                    field.setPlaceholderText(side.title()+" · no estimate")
+                    body.addWidget(label(side.title()+" seat"))
+                    field.setAccessibleName(side.title()+" seat")
+                    field.setPlaceholderText("X, Y, Z, heading in degrees")
                     field.editingFinished.connect(self.preview)
                     self.seat_fields[side]=field
                     body.addWidget(field)
-                body.addWidget(label("STEERING TARGET / X Y Z"))
+                body.addWidget(label("Steering centre"))
                 self.steering_field=QLineEdit()
-                self.steering_field.setPlaceholderText("Automatic if a unique steering wheel is recognized")
+                self.steering_field.setPlaceholderText("Automatic or X, Y, Z")
                 self.steering_field.editingFinished.connect(self.preview)
                 body.addWidget(self.steering_field)
                 action(body,"Detect steering target",self.detect_steering_target)
-                body.addWidget(label("STEERING PLANE NORMAL / X Y Z (experimental)"))
+                body.addWidget(label("Steering axis (experimental)"))
                 self.steering_normal_field=QLineEdit()
-                self.steering_normal_field.setPlaceholderText("Automatic from the recognized wheel plane")
+                self.steering_normal_field.setPlaceholderText("Automatic or X, Y, Z")
                 self.steering_normal_field.editingFinished.connect(self.preview)
                 body.addWidget(self.steering_normal_field)
-                self.pose_state=QComboBox()
-                for title,state in (("Native driving pose","moving"),("Native stationary pose","stationary"),("Latest native pose","latest"),("Offline fixed-grip animation","offline_fixed_grip"),("Estimated editing guides","estimated")):
-                    self.pose_state.addItem(title,state)
-                body.addWidget(self.pose_state)
-                self.steering_phase_label=QLabel("Fixed-grip animation sample")
-                self.steering_phase_label.setWordWrap(True)
-                self.steering_phase=QSlider(Qt.Horizontal)
-                self.steering_phase.setRange(0,0)
-                self.steering_phase.valueChanged.connect(lambda _:anchor_editor.update(self) if self.p and self.guides.isChecked() else None)
-                body.addWidget(self.steering_phase_label)
-                body.addWidget(self.steering_phase)
-                self.steering_phase_label.hide()
-                self.steering_phase.hide()
-                self.pose_state.currentIndexChanged.connect(lambda _:anchor_editor.read_native_pose(self,quiet=True) if self.p else None)
-                action(body,"Read native pose",lambda:anchor_editor.read_native_pose(self))
-                action(body,"Reset seat preview",self.reset_seats)
-                body=group(5)
+                body=group(Page.WHEELS)
                 body=disclosure(body,"Wheel anchors and brakes")
                 action(body,"Fit Brakes to Wheels",self.fit_brakes)
-                self.brakes=QLabel()
+                self.brakes=label("")
                 body.addWidget(self.brakes)
                 self.wheels={}
                 for corner,title in zip(["lf","rf","lr","rr"],["Front left","Front right","Rear left","Rear right"]):
                     body.addWidget(QLabel(title))
                     combo=QComboBox()
                     combo.setEditable(True)
+                    combo.setMinimumContentsLength(12)
+                    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                    combo.setAccessibleName(title+" wheel root")
                     point=QLineEdit()
+                    point.setAccessibleName(title+" wheel anchor")
+                    point.setToolTip("Local source coordinates. Recompile to use these anchors.")
                     body.addWidget(combo)
                     body.addWidget(point)
                     point.editingFinished.connect(self.preview)
                     self.wheels[corner]=(combo,point)
-                body.addWidget(label("Anchor positions in local source coordinates · x, y, z"))
                 self.orientation=QLineEdit()
-                body.addWidget(QLabel("Orientation quaternion • x, y, z, w"))
-                body.addWidget(self.orientation)
+                self.orientation.setAccessibleName("Source orientation")
+                self.orientation.setToolTip("Rotation as a quaternion in x, y, z, w order. Changes affect fitting and compilation.")
                 self.import_mode=QComboBox()
-                for label_text,key in (("Automatic","auto"),("Compatibility · native wheels","compatibility"),("Advanced manual","manual")):
+                for label_text,key in (("Automatic","auto"),("Compatibility with donor wheels","compatibility"),("Advanced manual","manual")):
                     self.import_mode.addItem(label_text,key)
-                body.addWidget(QLabel("Import recovery mode"))
+                self.import_mode.setAccessibleName("Import recovery mode")
+                self.import_mode.setToolTip("Compatibility mode switches to native wheels. Review the fit before rebuilding.")
                 self.import_mode.activated.connect(self.change_import_mode)
-                body.addWidget(self.import_mode)
-                body=group(3)
-                self.clean_components=action(body,"Auto Clean Donor Components",self.clean_donor)
-                body.addWidget(label("OPTIONAL DONOR DRAWABLES · CHECK TO RETAIN"))
+                body=base
+            elif tab=="Engine Sound":
+                from engine_panel import EnginePanel
+                self.engine_panel=EnginePanel(self,body)
+            elif tab=="Handling":
+                from handling_panel import HandlingPanel
+                self.handling_panel=HandlingPanel(self,body,action)
+            else:
+                from donor_controls import select
+                body.addWidget(label("Current donor","eyebrow"))
+                self.donor_profile=label("")
+                self.donor_profile.setTextFormat(Qt.PlainText)
+                self.donor_profile.setAccessibleName("Current donor and validation")
+                body.addWidget(self.donor_profile)
+                action(body,"Recalculate fit",lambda:select(self,automatic=True))
+                action(body,"Compare donors…",lambda:select(self)).setToolTip(
+                    "Compare structure, seats, damage coverage and lighting. Inspect the fit in 3D before choosing a donor.")
+                self.component_options=disclosure(body,"Optional donor parts")
+                self.clean_components=action(self.component_options,"Auto Clean Donor Components",self.clean_donor)
+                self.component_options.addWidget(label("Check the optional parts to include in a compiled vehicle."))
                 self.attachments={}
                 for part in (*ATTACHMENTS, PHOENIX_INDUCTION):
                     self.attachments[part]=QCheckBox("Phoenix blower assemblies" if part==PHOENIX_INDUCTION else part)
-                    body.addWidget(self.attachments[part])
-                body=base
-            elif tab=="Handling & Physics":
-                self.handling=label("Open a vehicle project")
-                body.addWidget(self.handling)
-                action(body,"Inspect compiled dependencies",self.inspect_handling)
-                self.phoenix_handling,controls=panel()
-                body.addWidget(self.phoenix_handling)
-                self.private_info=QCheckBox("Independent handling profile")
-                self.private_info.setToolTip("Build 1.0.2.1. The local startup catalog keeps stock profiles unchanged.")
-                controls.addWidget(self.private_info)
-                from handling_catalog import FIELDS
-                self.coefficients={}
-                for field,(_,_,default,low,high) in FIELDS.items():
-                    title={"fMass":"Vehicle mass","fSuspensionRaise":"Suspension raise (both axles)",
-                           "fSteeringLock":"Steering lock","fBrakeForce":"Brake force",
-                           "fEngineInertia":"Engine inertia"}.get(field,field)
-                    controls.addWidget(label(f"{title}   /   Native coefficient   /   Template {default:g}"))
-                    spin=QDoubleSpinBox()
-                    spin.setToolTip(f"{field}   /   SDK trial range {low:g} to {high:g}")
-                    spin.setDecimals(6)
-                    spin.setRange(low,high)
-                    spin.setSingleStep({"fMass":10,"fSuspensionRaise":0.001}.get(field,default/10))
-                    spin.setValue(default)
-                    spin.setEnabled(False)
-                    self.private_info.toggled.connect(spin.setEnabled)
-                    self.private_info.toggled.connect(lambda on,w=spin,d=default: None if on else w.setValue(d))
-                    self.coefficients[field]=(spin,default)
-                    controls.addWidget(spin)
-                action(controls,"Reset to template",lambda:self.private_info.setChecked(False))
-                action(controls,"Save metadata preset",lambda:self.handling_preset(True))
-                action(controls,"Load metadata preset",lambda:self.handling_preset(False))
-                self.profile_search=QLineEdit()
-                self.profile_search.setPlaceholderText("Search inherited properties")
-                body.addWidget(self.profile_search)
-                self.profile_fields=[]
-                for category,fields in [
-                    ("Engine","Power and torque"),
-                    ("Transmission","Gears, shifts, ratios"),
-                    ("Drivetrain","Drive bias and torque split"),
-                    ("Brakes","Bias, parking brake"),
-                    ("Steering","Response curve"),
-                    ("Traction","Grip and lateral curves"),
-                    ("Suspension","Springs, damping, travel"),
-                    ("Chassis","Inertia and center of mass"),
-                    ("Aerodynamics","Drag and downforce"),
-                    ("Damage","Deformation and durability")]:
-                    block=label(category+"  /  Inherited\n"+fields)
-                    self.profile_fields.append(block)
-                    body.addWidget(block)
-                self.profile_search.textChanged.connect(self.filter_handling)
-                body.addWidget(label("Other coefficients inherit the template. Editable ranges are experimental SDK limits."))
-            else:
+                    self.component_options.addWidget(self.attachments[part])
+                advanced=disclosure(body,"Legacy panel profiles")
                 self.template=donor_box()
+                self.legacy_profiles=self.template.count()
+                self.template.setAccessibleName("Legacy panel profile")
                 self.template.activated.connect(self.choose_donor)
-                body.addWidget(self.template)
-                action(body,"Review donor and panels…",self.choose_donor)
+                advanced.addWidget(self.template)
+                action(advanced,"Review donor and panels...",self.choose_donor)
                 from startup_family import VEHICLE_CLASSES
                 self.vehicleClass=QComboBox()
                 self.vehicleClass.addItem("Inherit from template",None)
                 for symbol in VEHICLE_CLASSES:
                     self.vehicleClass.addItem(symbol.replace("_"," ").title(),symbol)
-                body.addWidget(label("NATIVE CLASS   /   EXPERIMENTAL"))
+                body.addWidget(label("Vehicle class (experimental)"))
                 body.addWidget(self.vehicleClass)
-                body.addWidget(label("COMPATIBLE INHERITED PROFILE"))
-                for field in ["Primary skeleton","Wheel & tire assembly","Collision","Handling & engine","Drivetrain & steering","Mass, acceleration & speed","Brakes & suspension","Seating & camera"]:
-                    body.addWidget(QLabel(field+"    ·    Inherited"))
-                body.addWidget(label("Read only. No verified independent override for these fields. Wheel anchors and orientation control geometry fitting."))
+                self.vehicleClass.setToolTip("The donor supplies the skeleton and attachment points. The class affects how the game groups this vehicle.")
+                self.vehicleClass.setAccessibleName("Vehicle class")
             body.addStretch()
         for form in self.findChildren(QFormLayout):
             form.setRowWrapPolicy(QFormLayout.WrapLongRows)
@@ -407,12 +345,14 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.refresh()
-        self.say("Ready   •   Private builds stay on this computer. Export contains source assets only.")
+        from vehicle_runtime.app_release import VERSION
+        self.say(f"Ready. Vehicle Forge {VERSION}. Exports contain source assets only.")
 
     def refresh(self):
         from vehicle_runtime.package_status import snapshot
         self.installed.clear()
         self.package_states={}
+        label=note=""
         self.session_note=""
         try:
             self.packages=list(library.discover(runners.directory(self.runner_key)))
@@ -426,9 +366,23 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             self.packages=[]
             self.library_error="Cannot verify installed library: "+str(exc)
             self.say(self.library_error,"error")
+        available=not self.library_error and label!="No runner configured"
+        if self.library_error:
+            self.runner_target.setText("Check runner setup")
+            self.session_action.setText("Can't read installed vehicles.")
+        elif available:
+            self.runner_target.setText(label.partition(" · ")[0])
+            self.session_action.setText(note.replace(" · ","\n"))
+        else:
+            self.runner_target.setText("Select a runner to install and play.")
+            self.session_action.setText("")
+        self.runner_target.setToolTip(self.library_error or self.session_note)
+        self.choose_target.setText("Change runner…" if available else "Choose runner…")
         removed = set(self.package_states)-{row["modelId"] for row in self.packages}
-        self.package_summary.setText(self.library_error or self.session_note+"".join(
-            "\n"+model+" · "+self.package_states[model] for model in sorted(removed)))
+        self.package_summary.setText(("Rebuild to remove vehicles." if any("Pending removal" in self.package_states[m] for m in removed) else "Restart to remove vehicles.") if removed else
+                                     "" if self.packages else "No vehicles installed." if not self.library_error else "")
+        self.package_summary.setToolTip(self.library_error or "\n".join(
+            model+"    "+self.package_states[model] for model in sorted(removed)))
         for row in self.packages:
             model=row["modelId"]
             self.installed.addItem(installed_item(row, self.package_states[model]))
@@ -448,8 +402,6 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
     def stage(self,launch):
         if not self.runner_available():
             return
-        self.console.show()
-        self.console.setCurrentIndex(0)
         if self.proc:raise ValueError("Build already running")
         self.start_job("launch" if launch else "stage")
     def uninstall(self):
@@ -471,11 +423,12 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         if name:
             from import_dialog import open_source
             open_source(self,Path(name))
-    def open(self,path,*,confirmed=False,review=False,import_folder=None):
+    def open(self,path,*,confirmed=False,review=False,import_folder=None,fresh_import=False):
         if self.proc or getattr(self,"reading",False):
             self.statusBar().showMessage("Wait for the current task before changing projects.",4000)
             return False
         if self.p and not confirmed and not self.confirm_leave():return False
+        self.engine_panel.cancel()
         if path.suffix.lower() == ".obj":
             from obj_geometry import import_obj
             return import_obj(self, path, review)
@@ -498,22 +451,37 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             dialog=DonorDialog(self,p,doc,data,importing=True)
             if not dialog.exec():return False
             p=dialog.selection
+        if (fresh_import or (imported and not review)) and not source_profile:
+            from donor_controls import initial
+            if correct_axes(doc,data,p["config"]):
+                self.say("Corrected reversed direction from the measured wheel anchors.")
+            p=initial(self,p,doc,data)
         cfg=p["config"]
+        self.environment_panel.compare.setCurrentIndex(0)
+        doc=self.material_editor.open(doc,p,src,data)
         rows=plan(doc,cfg["material_overrides"])
         self.source_profile=source_profile
         self.path=None if imported else path
         self.map_warning.hide()
+        self._measured_source=None
+        self.seats_panel.clear_document()
+        self.wheel_panel.clear_document()
         self.view.set_source(src,doc,data,self.preview_warning)
+        self.view.edit_config=cfg
+        self.detail_comparison=None
         self.p,self.doc,self.data,self.view.rows=p,doc,data,rows
         self.native_occupant_pose=None
         missing=doc.get("extras",{}).get("missingTextures",[]) if isinstance(doc.get("extras"),dict) else []
+        from gta5_surface import unresolved_maps
+        missing=unresolved_maps(doc,missing)
         if missing:
             self.view.warn("Missing source maps: "+", ".join(map(str,missing))+". Restore shared dictionaries and reimport.")
         # Legacy projects omitted the default mode. Opening one is not an edit.
         cfg.setdefault("import_mode","auto")
-        self.saved=None if imported else json.dumps(p,sort_keys=True)
+        self.saved=None if imported or fresh_import else json.dumps(p,sort_keys=True)
         if correct_axes(doc,data,cfg):
             self.say("Corrected reversed direction from wheel labels and measured axle positions. Save to keep the correction.")
+        self.wheel_panel.remember(cfg)
         self.load_donor()
         choice=p["fit"].get("vehicle_class")
         index=self.vehicleClass.findData(choice) if choice else 0
@@ -522,6 +490,7 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         for k,f in self.fields.items():f.setText(p[k])
         self.begin_identity()
         self.source.setText(src.name)
+        self.source.setToolTip(str(src))
         self.name.setText(display_name(p))
         self.name.setToolTip(display_name(p))
         self.material.clear()
@@ -536,7 +505,7 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             pt.setText(", ".join(map(str,w.get("point",[0,0,0]))))
         self.orientation.setText(", ".join(map(str,cfg["orientation"])))
         self.import_mode.setCurrentIndex(self.import_mode.findData(cfg.get("import_mode","auto")))
-        self.wheel_source.setCurrentIndex(self.wheel_source.findData(cfg.get("wheel_source","native")))
+        self.wheel_source.setCurrentIndex(self.wheel_source.findData(wheel_choice(cfg)))
         self.lod.setCurrentIndex(0)
         self.overlay_preference=None
         self.navigate(0)
@@ -544,7 +513,7 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         self.view.focus=None
         self.reset()
         self.preview()
-        if rows:self.show_material(0)
+        if rows:self.show_material(self.material_editor.default_material())
         self.remember()
         # Spin boxes represent integer coordinates as floats after the first sync.
         if self.saved and json.loads(self.saved)==self.p:
@@ -555,47 +524,82 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
                 self.path=create_document(self.p, folder=import_folder)
                 self.saved=json.dumps(self.p,sort_keys=True)
                 self.remember()
-                self.activity.report("Project created · "+display_name(p))
+                self.activity.report("Created "+display_name(p))
             except (OSError,ValueError) as exc:
                 self.activity.failed("Project opened but could not be saved",exc,self.save_file,"Save as…")
         self.say("Loaded "+src.name+"  /  "+str(len(rows))+" materials")
+        self.import_snapshot=None
+        self.import_health.setStyleSheet("")
+        self.import_health.setProperty("diagnosticState",None)
+        self.import_health.setText("")
+        if imported or import_folder is not None:
+            from import_dialog import collect
+            self.sync()
+            collect(self)
         return True
-    def load_donor(self):
+    def load_donor(self,*,clear=True):
+        from donor_controls import caption
+        from donor_profiles import FIXED_PROFILES
         p=self.p
+        text=caption(p)
+        self.donor_profile.setText(text)
+        # Keep older panel workflows available without presenting them as
+        # the full native inventory or silently selecting a different body.
+        while self.template.count()>self.legacy_profiles:
+            self.template.removeItem(self.legacy_profiles)
+        if self.template.findData(p["template"])<0:
+            self.template.addItem(p["template"]+"  (use Compare all donors)",p["template"])
+            self.template.model().item(self.template.count()-1).setEnabled(False)
         cfg=p["config"]
         deviant=p["template"]=="deviant"
         self.template.setCurrentIndex(self.template.findData(p["template"]))
         phoenix = p["template"] == "phoenix"
-        self.phoenix_handling.setVisible(phoenix)
+        self.handling_panel.reload()
+        self.engine_panel.refresh()
         self.clean_components.setEnabled(phoenix)
-        self.apply_seats.setEnabled(phoenix or deviant)
+        self.apply_seats.setEnabled(p["template"] not in FIXED_PROFILES)
         self.occupant.setEnabled(not deviant)
         for key,box in self.attachments.items():
             box.setEnabled(phoenix)
             box.setChecked(key not in p["fit"].get("omit_visuals",[]))
-        self.edits.clear()
-        self.redos.clear()
-        self.apply_seats.setChecked(cfg.get("apply_seat_anchors",phoenix or deviant))
+        if clear:
+            self.edits.clear()
+            self.redos.clear()
+        self.apply_seats.setChecked(cfg.get("apply_seat_anchors",p["template"] not in FIXED_PROFILES))
         from donor_profiles import LAYOUT_OPTIONS
         layout=p["fit"].get("occupant_layout")
         while self.occupant.count()>3:
             self.occupant.removeItem(3)
         for i in range(1,self.occupant.count()):
             value=self.occupant.itemData(i)
-            self.occupant.model().item(i).setEnabled(value in LAYOUT_OPTIONS[p["template"]])
+            self.occupant.model().item(i).setEnabled(value in LAYOUT_OPTIONS.get(p["template"],()))
         index=self.occupant.findData(layout) if isinstance(layout,str) else 0
         if index<0:
-            self.occupant.addItem("Unsupported layout · "+layout,layout)
+            self.occupant.addItem("Unavailable layout  "+layout,layout)
             index=self.occupant.count()-1
         self.occupant.setCurrentIndex(index)
         self.load_seats()
-        self.private_info.setChecked(p["fit"].get("private_handling_info",False))
-        for key,(spin,default) in self.coefficients.items():
-            spin.setValue(p["fit"].get("handling_overrides",{}).get(key,default))
-        self.handling.setText("Deviant · Experimental · Private handling with stock settings required"
-                              if deviant else "Experimental · Private handling · "+p["template"]
-                              if p["template"]!="phoenix" else "Template: "+p["template"])
         self.brakes.setText("Brake scale: "+str(effective_fit(p).get("brake_scale","inherited")))
+
+    def choose_drive(self,*,sound=False):
+        if self.proc:
+            raise ValueError("Wait for the current build to finish")
+        self.sync()
+        from drive_selection import DriveDialog
+        dialog=DriveDialog(self,self.p,self.doc,self.data,sound=sound)
+        try:
+            if not dialog.exec() or dialog.selection==self.p:
+                return
+            selection=dialog.selection
+        finally:
+            dialog.deleteLater()
+        if sound:
+            settings,_=self.engine_panel.snapshot()
+            self.engine_panel.apply(settings,selection["fit"].get("native_audio"))
+            return
+        self.handling_panel.apply(selection["fit"],getattr(dialog,"chosen",None))
+        if self.handling_panel.recheck.isVisible():self.handling_panel.enter()
+        self.say("Profile updated. Save and compile to apply the new selection.")
 
     def choose_donor(self,*_):
         if not self.p:
@@ -608,12 +612,8 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         self.sync()
         dialog=DonorDialog(self,self.p,self.doc,self.data,initial=initial)
         if not dialog.exec() or dialog.selection==self.p:return
-        self.p=dialog.selection
-        self.load_donor()
-        self.hierarchy(self.doc,self.view.rows)
-        self.preview()
-        self.update_status()
-        self.say("Selected "+self.p["template"].title()+". Save the project to keep this choice.")
+        from donor_controls import apply
+        apply(self,dialog.selection)
 
     def sync(self):
         if not self.p:raise ValueError("Open or import a project first")
@@ -621,14 +621,8 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             layout=self.occupant.currentData()
             if layout is not None:self.p["fit"]["occupant_layout"]=layout
             else:self.p["fit"].pop("occupant_layout",None)
-        # Only Phoenix exposes these controls. Hidden spin boxes round and
-        # clamp values, and their defaults belong to a different donor.
-        if self.p["template"]=="phoenix":
-            if self.private_info.isChecked():self.p["fit"]["private_handling_info"]=True
-            else:self.p["fit"].pop("private_handling_info",None)
-            overrides={k:w.value() for k,(w,d) in self.coefficients.items() if w.value()!=d}
-            if self.private_info.isChecked() and overrides:self.p["fit"]["handling_overrides"]=overrides
-            else:self.p["fit"].pop("handling_overrides",None)
+        # Handling writes explicit edits through the history stack. Leave
+        # inherited values and saved precision alone when reading the form.
         choice=self.vehicleClass.currentData()
         if choice:self.p["fit"]["vehicle_class"]=choice
         else:self.p["fit"].pop("vehicle_class",None)
@@ -643,15 +637,17 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             omit=[k for k,v in self.attachments.items() if not v.isChecked()]
             if omit:self.p["fit"]["omit_visuals"]=omit
             else:self.p["fit"].pop("omit_visuals",None)
-        # Do not promote never-enabled legacy guides to manual overrides
-        # merely because Studio now checks automatic fitting by default.
-        if not cfg.get("apply_seat_anchors", False):
-            for entry in cfg.get("seat_preview",{}).values():
-                if entry.get("confidence")=="Source seat joint":
-                    entry["confidence"]="Automatic source joint"
-        if self.p["template"] in ("phoenix","deviant"):
-            cfg["apply_seat_anchors"]=self.apply_seats.isChecked()
-        cfg.pop("apply_seat_yaw",None)
+        from donor_profiles import FIXED_PROFILES
+        # The compiler already defaults to automatic fitting for these profiles.
+        # Merely inspecting an older project must not create an override.
+        checked=self.apply_seats.isChecked()
+        if self.p["template"] not in FIXED_PROFILES and checked!=cfg.get("apply_seat_anchors",True):
+            if checked:
+                # A legacy, previously disabled guide isn't a manual edit.
+                for entry in cfg.get("seat_preview",{}).values():
+                    if entry.get("confidence")=="Source seat joint":
+                        entry["confidence"]="Automatic source joint"
+            cfg["apply_seat_anchors"]=checked
         for side,field in self.seat_fields.items():
             if field.text().strip():
                 x,y,z,yaw=coords(field,4)
@@ -670,9 +666,11 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             cfg["wheels"].setdefault(k,{}).update(node=combo.currentText(),point=coords(pt,3))
         self.name.setText(display_name(self.p))
     def camera(self,i):
+        if getattr(self.view,'cabin_camera',None):self.seats_panel.external()
         self.view.perspective=i==0
         self.view.pan[:]=0
-        self.view.yaw,self.view.pitch=[(-32,16),(180,0),(0,0),(90,0),(0,90),(-90,0)][i]
+        self.view.yaw,self.view.pitch=[(147,5),(180,0),(0,0),(90,0),(0,90),(-90,0)][i]
+        self.view.request_frame()
         self.view.update()
     def filter_handling(self,query):
         for widget in self.profile_fields:
@@ -693,10 +691,10 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
                 raise ValueError("Unsupported handling metadata preset")
             from handling_catalog import validate
             validate(values,preset["privateHandlingInfo"])
-            self.private_info.setChecked(preset["privateHandlingInfo"])
-            for key,(spin,default) in self.coefficients.items():
-                spin.setValue(values.get(key,default))
-            self.sync()
+            changed={}
+            if preset["privateHandlingInfo"]:changed["private_handling_info"]=True
+            if values:changed["handling_overrides"]=values
+            self.handling_panel.apply(changed)
         self.say(("Saved " if write else "Loaded ")+path)
 
     def inspect_handling(self):
@@ -710,16 +708,29 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         if row["modelId"]!=self.p["model"]:raise ValueError("Installed model identity mismatch")
         check_handling(root,row["modelId"])
         private=row.get("privateHandlingInfo",False)
-        mode="Independent profile "+str(row.get("handlingOverrides") or "with template values") if private else "Inherited"
-        if private!=self.private_info.isChecked() or row.get("handlingOverrides",{})!=self.p["fit"].get("handling_overrides",{}):
-            mode+=" (project differs, rebuild to apply)"
+        mode="Custom profile" if private else "Donor profile"
+        mode+="\nDrive    "+row.get("handlingProfile",row["donor"])
+        mode+="\nSound    "+row.get("nativeAudio","default")
+        from engine_sound.settings import request
+        if "engineSound" in row:
+            mode+="\nEngine synthesis requested"
+        changed=False
+        if (private!=self.private_info.isChecked() or row.get("handlingOverrides",{})!=self.p["fit"].get("handling_overrides",{})
+                or row.get("nativeAudio")!=self.p["fit"].get("native_audio")
+                or row.get("engineSound")!=request(self.p["model"],self.p["config"])
+                or row.get("handlingProfile",row["donor"])!=self.p["fit"].get("handling_profile",self.p["template"])):
+            changed=True
         data=(root/"startup.body").read_bytes()
         table=directory(data)
         at,_=model(data,table,row["modelId"])
         _,pos=address(u("Q",data,at+72),table,12)
         dep=hash32(row["modelId"]+"_handlinginfo" if row.get("privateHandlingInfo") else row["donor"]+"/handlinginfo")
         if dep not in struct.unpack_from("<3I",data,pos):raise ValueError("Handling dependency missing")
-        self.handling.setText(f"Installed • {row['modelId']}\n{mode}\nTemplate: {row['donor']}\nHandling ID: {u('I',data,at+172):08x}\nHandling dependency: {dep:08x}\nClass code: {data[at+568]}")
+        self.handling.setText("Project changed. Rebuild to apply it." if changed else "Installed settings match this project.")
+        self.handling_panel.technical.setText(
+            f"{row['modelId']}\n{mode}\nDonor    {row['donor']}\nValues    {row.get('handlingOverrides',{})}"
+            f"\nHandling ID    {u('I',data,at+172):08x}\nDependency    {dep:08x}\nClass    {data[at+568]}")
+
     def change_import_mode(self, *_):
         if self.p and self.import_mode.currentData()=="compatibility":
             self.wheel_source.setCurrentIndex(self.wheel_source.findData("native"))
@@ -730,23 +741,43 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         self.sync()
         cfg=self.p["config"]
         before=json.loads(json.dumps((cfg,self.p["fit"])))
-        mode=self.wheel_source.currentData()
+        mixed=self.wheel_source.currentData()=="mixed"
+        mode="imported" if mixed else self.wheel_source.currentData()
         if mode=="imported":
-            from complex_drawable import scene_nodes
-            trial=dict(cfg,wheel_source=mode)
+            from activity import read_task, CancelledError
+            from wheel_assembly import plan
+            from donor_support import wheel_modes
+            trial=dict(cfg,wheel_source=mode,retain_native_tyres=mixed)
+            replacement=None
             try:
-                if self.p["template"]=="deviant":
-                    raise ValueError("This experimental donor requires native wheels.")
-                corners={c for _,_,c in scene_nodes(self.doc,trial)[0] if c}
-                if cfg.get("anchor_only") or corners!={"lf","rf","lr","rr"}:
-                    raise ValueError("Imported wheels need four separate mesh roots. Check the assignments or use donor wheels.")
-            except ValueError as exc:
-                self.wheel_source.setCurrentIndex(self.wheel_source.findData(cfg.get("wheel_source","native")))
-                QMessageBox.warning(self,"Wheel Source",str(exc))
+                if trial.get("anchor_only"):
+                    missing=", ".join(k.upper() for k in trial["anchor_only"])
+                    raise ValueError("Only hub positions were found at "+missing+
+                        ". No complete rolling geometry or verified reusable source was found there.")
+                read_task(self,"Checking imported wheels and brake clearance",lambda:plan(self.doc,self.data,trial))
+                if wheel_choice(trial) not in wheel_modes(self.p["template"]):
+                    if self.p.get("donorSelection",{}).get("mode")!="auto" or cfg.get("import_mode")=="manual":
+                        raise ValueError("The selected donor does not support this wheel mode. Choose Compare donors.")
+                    from donor_controls import initial
+                    replacement=initial(self,dict(self.p,config=trial),self.doc,self.data)
+                    if replacement.get("donorPending") or wheel_choice(trial) not in wheel_modes(replacement["template"]):
+                        raise ValueError(replacement.get("donorPending") or "No verified alternative donor supports these wheels.")
+            except (ValueError, KeyError, OSError, IndexError, CancelledError) as exc:
+                self.wheel_source.setCurrentIndex(self.wheel_source.findData(wheel_choice(cfg)))
+                message="Wheel selection cancelled." if isinstance(exc,CancelledError) else str(exc)
+                self.wheel_note.setText(message)
+                self.wheel_note.show()
+                self.say(message,"warning")
                 return
             if cfg.get("import_mode")=="compatibility":
                 self.import_mode.setCurrentIndex(self.import_mode.findData("auto"))
+            if replacement is not None:
+                from donor_controls import apply
+                apply(self,replacement)
+                before=json.loads(json.dumps((cfg,self.p["fit"])))
         cfg["wheel_source"]=mode
+        if mixed:cfg["retain_native_tyres"]=True
+        else:cfg.pop("retain_native_tyres",None)
         self.brakes.setText("Brake scale: "+str(effective_fit(self.p).get("brake_scale","inherited")))
         self.preview()
         after=json.loads(json.dumps((cfg,self.p["fit"])))
@@ -787,12 +818,18 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         self.preview()
     def reset_seats(self):
         if not self.p:return
+        self.sync()
+        before=json.loads(json.dumps((self.p["config"],self.p["fit"])))
         self.apply_seats.setChecked(True)
         self.p["config"].pop("seat_preview",None)
         self.p["config"].pop("steering_target",None)
         self.p["config"].pop("steering_normal",None)
         self.load_seats()
         self.preview()
+        after=json.loads(json.dumps((self.p["config"],self.p["fit"])))
+        if before!=after:
+            self.edits.append(("setup",before,after))
+            self.redos.clear()
     def configure_vehicle(self,mode,operations=None):
         if operations is None:operations={"wheels","seats","clean","brakes"}
         if not self.p:return
@@ -808,6 +845,7 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             wheelbase=sum(abs(centers[s+"f"][2]-centers[s+"r"][2]) for s in "lr")/2
             tracks=[abs(centers["l"+s][0]-centers["r"+s][0]) for s in "fr"]
             self.say(f"Wheelbase {wheelbase:.3f} • tracks F {tracks[0]:.3f} / R {tracks[1]:.3f} • source units")
+        warnings=[]
         if mode=="wheels" or (mode=="all" and "wheels" in operations):
             wheels=result["wheels"]
             named=all(wheel_corner(v["node"])==k for k,v in wheels.items())
@@ -823,7 +861,7 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
                 summary="\n".join(f"{k}: {v['node']}   R {v['radius']:.3f}   W {v['width']:.3f}" for k,v in wheels.items())
                 if reverse:summary="Rotate vehicle 180 degrees to match the front axle?\n"+summary
                 self.say(summary)
-                if QMessageBox.question(self,"Confirm wheel roots",summary+"\nUse these anchors? Check front and side orientation.")==QMessageBox.Yes:
+                if self.wheel_panel.confirm_fit(wheels,reverse,summary):
                     if reverse:
                         result=fitted
                         cfg["orientation"]=candidate["orientation"]
@@ -841,9 +879,13 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
                     cfg["recovery_method"]=result["method"]
                     if "wheel_meshes" in cfg or len({w["node"] for w in wheels.values()})<4:
                         cfg["wheel_meshes"]=result["wheel_meshes"]
-            else:self.say("Wheel geometry ambiguous. Existing anchors retained. Check orientation and assign four roots.")
+            else:
+                warnings.append((Page.WHEELS,"Check wheel positions. Existing positions kept."))
+                self.say("Wheel geometry ambiguous. Existing anchors retained. Check orientation and assign four roots.","warning")
         if mode in ("seats","left","right","detected") or (mode=="all" and "seats" in operations):
-            if not result["seats"]:self.say("No reliable seat segmentation. Place preview markers manually.")
+            if not result["seats"]:
+                warnings.append((Page.INTERIOR,"Check the seat positions."))
+                self.say("No reliable seat segmentation. Place preview markers manually.","warning")
             else:
                 seats=cfg.setdefault("seat_preview",{})
                 for k,s in result["seats"].items():
@@ -853,8 +895,9 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
                 self.load_seats()
         if mode=="all":
             if "lights" in operations:
-                from vehicle_lighting import detect, summary
-                self.say(summary(detect(self.doc,self.data,cfg)))
+                from vehicle_lighting import summary
+                from lamp_preview import editable_lamps
+                self.say(summary(editable_lamps(self)))
             if "clean" in operations:self.clean_donor()
             if "brakes" in operations and cfg.get("wheel_source")=="native":self.fit_brakes()
             self.say(self.p["template"].title()+" 1.0.2.1 • inherited skeleton, handling, collision, suspension and selected wheels. Three LODs generated at compile time.")
@@ -867,14 +910,20 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             self.edits.append(("setup",before,after))
             self.redos.clear()
         if mode=="all":self.check()
+        if warnings:
+            target,hint=warnings[0]
+            self.activity.report(hint,details="\n".join(note for _,note in warnings),
+                    action="Review",recovery=lambda:self.navigate(target))
+        return warnings
     def restore_setup(self,state):
         cfg,fit=json.loads(json.dumps(state))
         self.orientation.setText(", ".join(map(str,cfg["orientation"])))
         self.import_mode.setCurrentIndex(self.import_mode.findData(cfg.get("import_mode","auto")))
-        self.wheel_source.setCurrentIndex(self.wheel_source.findData(cfg.get("wheel_source","native")))
-        for key in ("orientation","wheels","seat_preview","steering_target","steering_normal","wheel_measurements","wheel_meshes","anchor_only","uniform_fit","ground_planes","recovery_method","wheel_source","import_mode"):
+        self.wheel_source.setCurrentIndex(self.wheel_source.findData(wheel_choice(cfg)))
+        for key in ("orientation","wheels","seat_preview","steering_target","steering_normal","wheel_measurements","wheel_meshes","anchor_only","uniform_fit","ground_planes","recovery_method","wheel_source","retain_native_tyres","import_mode","articulation","cabin","apply_seat_anchors"):
             if key in cfg:self.p["config"][key]=cfg[key]
             else:self.p["config"].pop(key,None)
+        self.apply_seats.setChecked(cfg.get("apply_seat_anchors",self.apply_seats.isEnabled()))
         for key in ("omit_visuals","brake_scale","orient_right_wheels"):
             if key in fit:self.p["fit"][key]=fit[key]
             else:self.p["fit"].pop(key,None)
@@ -895,6 +944,31 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         self.console.setCurrentIndex(0)
         self.console.show()
 
+    def selection_controls(self):
+        layout=QHBoxLayout()
+        from editor_widgets import IconChoice
+        self.selection_style=combo=IconChoice("select","Selection Style")
+        layout.addWidget(combo)
+        for key,name,tip in (
+            ("wireframe","Wireframe Overlay (Default)","Show mesh edges over the original materials."),
+            ("outline","Outline Only","Trace the visible silhouette without triangle edges."),
+            ("solid","Solid Highlight","Tint selected surfaces with the classic highlight."),
+        ):
+            combo.addItem(name,key)
+            combo.setItemData(combo.count()-1,tip,Qt.ToolTipRole)
+
+        def apply_style(index):
+            self.view.selection_style=combo.itemData(index)
+            combo.setToolTip(combo.itemData(index,Qt.ToolTipRole))
+            self.prefs.setValue("selectionStyle",self.view.selection_style)
+            self.view.update()
+
+        combo.setCurrentIndex(max(0,combo.findData(self.prefs.value("selectionStyle","wireframe"))))
+        self.view.selection_style=combo.currentData()
+        combo.setToolTip(combo.currentData(Qt.ToolTipRole))
+        combo.currentIndexChanged.connect(apply_style)
+        return layout
+
     def display_mode(self,index):
         self.view.shading_mode=index
         self.view.wire=index==2
@@ -907,25 +981,33 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         self.view.update()
 
     def reset(self):
+        if getattr(self.view,'cabin_camera',None):self.seats_panel.external()
+        self.tree.clearSelection()
         self.view.focus=None
         self.view.pan[:]=0
         self.view.reset()
-    def preview(self,*_):
-        self.sync()
+        from studio_settings import apply_camera
+        apply_camera(self)
+    def preview(self,*_,sync=True):
+        if sync:
+            self.sync()
         cfg=self.p["config"]
         donor=cfg.get("wheel_source","native")=="native"
         source=self.lod.currentIndex()==0
         # The source view shows the original model. Fitted views keep native exclusions.
         proxy=donor and source
-        self.wheel_note.setText(("Donor assembly in game. Source wheels shown for reference." if proxy
-                                else "Donor assembly supplied in game.") if donor else
-                                "Imported rims and tyres with available source brakes.")
-        preview_config=dict(cfg,wheel_source="imported") if proxy else cfg
+        self.wheel_note.setText(("Showing imported wheels in the source view." if proxy else
+                                 "Donor wheels appear in game.") if donor else
+                                "The fitted view uses donor tyre sizes." if cfg.get("retain_native_tyres") else "")
+        self.wheel_note.setVisible(bool(self.wheel_note.text()))
+        preview_config=view_config(cfg,self.lod.currentIndex())
         try:
             tier=self.lod.currentIndex()
             keys,bounds=[],[]
+            comparison=self.current_comparison()
             def prepare():
-                return scene(self.doc,self.data,preview_config,tier,keys=keys,frame=bounds)
+                return scene(self.doc,self.data,preview_config,tier,keys=keys,frame=bounds,comparison=comparison,
+                             source_doc=self.material_editor.original, rows=self.view.rows)
             if tier and not self.proc and not getattr(self,"reading",False):
                 from activity import read_task, CancelledError
                 try:
@@ -945,7 +1027,17 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
                                  details=str(exc),error=True,recovery=self.runner_dialog,
                                  action="Runner setup")
             return
+        if comparison and parts.fitted!=getattr(self.view.parts,"fitted",False):
+            from viewport import matching_orbit
+            self.view.yaw,self.view.pitch=matching_orbit(
+                self.view.yaw,self.view.pitch,cfg["orientation"],fitted=parts.fitted)
+        if self.panel_preview.pose is not None:
+            self.panel_preview.clear()
+        self.chrome.note.clear_source()
+        self.view.clear_cabin()
         self.view.parts=parts
+        self.wheel_panel.available()
+        if self.lighting.simulator.enabled:self.lighting.simulator.refresh()
         self.view.lines=[]
         self.view.targets={}
         self.view.planes=[]
@@ -955,14 +1047,26 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             import anchor_editor
             anchor_editor.update(self,True)
         self.view.update()
-        self.stats.setText(f"{len(parts)} primitives     /     {sum(len(x[-1]) for x in parts)//3:,} triangles     /     "+" × ".join("%.2f"%x for x in dims)+"   •   "+("Fitted preview" if not source else "Source · donor wheels in game" if proxy else "Source · imported wheels"))
-        self.lod_info.setText(self.stats.text())
-        self.resources.setPlainText("\n".join([self.p["source"],self.stats.text(),
+        from studio_settings import dimension_text
+        size_text=dimension_text(self,dims,fitted=parts.fitted)
+        triangles=sum(len(x[-1]) for x in parts)//3
+        detail=f"Size    {size_text}\nTriangles    {triangles:,}\nSections    {len(parts):,}"
+        if proxy:detail+="\nDonor wheels appear in game."
+        elif not source:detail+="\nFitted view"
+        if parts.wheel_instances:
+            detail+=f"\nReused wheel sections    {len(parts.wheel_instances)}"
+        self.stats.setText(f"{triangles:,} triangles")
+        self.stats.setToolTip(detail)
+        from part_inspectors import wheel_summary
+        self.wheel_measurements.set_rows(wheel_summary(cfg,parts))
+        self.lod_info.setText(detail)
+        self.refresh_comparison(comparison,tier)
+        self.resources.setPlainText("\n".join([self.p["source"],detail,
             "Native template: "+self.p["template"],"Preview primitives by source mesh:",
             *[str(i)+"  "+str(m.get("name","unnamed"))+"  /  "+str(len(m["primitives"])) for i,m in enumerate(self.doc["meshes"])]]))
     def inspect(self,item,*_):
         if not item:return
-        self.view.focus=key=item.data(0,Qt.UserRole)
+        key=item.data(0,Qt.UserRole)
         if key and key[0]=="anchor":
             self.navigate(4 if len(key[1])>2 else 5)
             self.lod.setCurrentIndex(0)
@@ -974,33 +1078,30 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         elif key and key[0]=="material":
             self.navigate(2)
             self.show_material(key[1])
-        elif key and key[0]=="optional":self.navigate(3)
-        elif key and key[0]=="profile":self.navigate(6)
+        elif key and key[0]=="optional":self.navigate(Page.DONOR)
+        elif key and key[0]=="profile":self.navigate(key[1])
         elif key and key[0]=="lod":
             self.navigate(8)
             self.set_lod(key[1])
         elif key:
-            self.navigate(1)
             mesh=self.doc["meshes"][key[1]]
             self.say(mesh.get("name","Mesh")+"   /   Material slots "+str([p.get("material") for p in mesh["primitives"]]))
         self.view.update()
+    def select_material(self,i):
+        # Only an explicit choice highlights geometry. Loading row zero does not.
+        from PySide6.QtCore import QItemSelectionModel
+        if self.material_items[i].isHidden():self.search.clear()
+        self.tree.setCurrentItem(self.material_items[i],0,QItemSelectionModel.ClearAndSelect)
+        self.show_material(i)
+        self.select_geometry()
+
     def show_material(self,i):
         self.material.setCurrentIndex(i)
-        row=self.view.rows[i]
-        self.props.setText("Role   "+row["role"]+"\nRequested shader   "+row["shader"]+"\n\nLinear RGBA   "+", ".join("%.3f"%x for x in row["linear"])+"\nMetallic   %.3f\nRoughness   %.3f\nClearcoat   %.3f"%(row["metallic"],row["roughness"],row["coat"])+"\nTextures   "+str(len(row["textures"]))+"\nMesh uses   "+str(len(row["meshes"])))
-        self.override.setCurrentText(self.p["config"]["material_overrides"].get(row["name"],"Automatic"))
-        self.notes.setText("\n".join(row["notes"]) or "No material warnings")
+        self.material_editor.show(i)
+
     def apply_role(self,*_):
-        i=self.material.currentIndex()
-        values=self.p["config"]["material_overrides"].copy()
-        name=self.view.rows[i]["name"]
-        if self.override.currentIndex():values[name]=self.override.currentText()
-        else:values.pop(name,None)
-        self.view.rows=plan(self.doc,values)
-        self.p["config"]["material_overrides"]=values
-        self.show_material(i)
-        self.view.focus=None
-        self.view.update()
+        self.material_editor.apply_role()
+
     def save_file(self,copy=False):
         self.sync()
         from donor_profiles import FIXED_PROFILES, occupant_profile
@@ -1009,11 +1110,13 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             from handling_catalog import validate
             fit=self.p["fit"]
             validate(fit.get("handling_overrides",{}),fit.get("private_handling_info",False),
-                     donor=self.p["template"])
-        if not self.path or copy:
+                     donor=fit.get("handling_profile",self.p["template"]))
+        if not self.path or copy or workspace_paths.inactive_project(HOME, self.path):
             path=QFileDialog.getSaveFileName(self,"Save project",str(project_directory()),"Vehicle (*.vehicle)")[0]
             if not path:return
             if copy and Path(path)==self.path:raise ValueError("Select a different file for the duplicate")
+            if workspace_paths.inactive_project(HOME, Path(path)):
+                raise ValueError("Choose a path in the current workspace or open the other workspace first.")
             self.path=Path(path)
             if copy:
                 self.fields["model"].setText(self.p["model"]+"_copy")
@@ -1058,6 +1161,9 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
         except ValueError:pass
         return QMessageBox.question(self,"Unsaved project","Discard unsaved changes?",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
     def closeEvent(self,event):
+        if getattr(self,"maintenance_busy",False):
+            event.ignore()
+            return
         if self.landing.system and self.landing.system.job:
             event.ignore()
             self.activity.report("Wait for System to finish before closing Studio.")
@@ -1071,8 +1177,13 @@ class Studio(BuildConsole,IdentityEditor,Workspace,QMainWindow):
             self.say("Wait for the current build to finish.")
         elif self.p and not self.confirm_leave():event.ignore()
         else:
+            self.engine_panel.cancel()
+            if self.environment_panel.save_timer.isActive():self.environment_panel.save()
             self.view.cleanup()
             if self.landing.preview:self.landing.preview.cleanup()
+            if getattr(self,"clear_preferences_on_exit",False):
+                self.prefs.clear()
+                self.prefs.sync()
 
 if __name__=="__main__":
     if not _verify_offline:
@@ -1098,18 +1209,24 @@ if __name__=="__main__":
     def error(kind,value,tb):
         import traceback
         traceback.print_exception(kind,value,tb)
-        ui.console.show()
-        ui.console.setCurrentWidget(ui.validation_log)
         ui.validation_log.appendPlainText(str(value))
         ui.activity.failed("Could not complete the operation",value)
         try:
             with (workspace_paths.root(HOME)/"error.log").open("a",encoding="utf8") as f:
                 traceback.print_exception(kind,value,tb,file=f)
         except (ValueError, OSError):
-            pass  # The console still shows errors when storage is disconnected.
+            pass  # The console still records errors when storage is disconnected.
     sys.excepthook=error
+    from studio_settings import apply_application, restore_startup
+    apply_application(ui)
     ui.show()
-    if sys.argv[1:]==["--launch-active"]:
+    from application_panel import startup as app_startup
+    import os
+    probing = "VF_UPDATE_PROBE" in os.environ
+    QTimer.singleShot(0,lambda:app_startup(ui))
+    if probing:
+        pass  # The new instance waits for activation before taking user input.
+    elif sys.argv[1:]==["--launch-active"]:
         QTimer.singleShot(100,ui.launch_game)
     elif len(sys.argv)>1:QTimer.singleShot(100,lambda:ui.open(Path(sys.argv[1])))
     elif getattr(ui,"prefs_invalid",False):
@@ -1117,4 +1234,6 @@ if __name__=="__main__":
                            error=True,recovery=ui.runner_dialog,action="Runner setup")
     elif not ui.prefs.value("setupCompleted",False,type=bool):
         QTimer.singleShot(100, lambda: first_run(ui))
+    else:
+        QTimer.singleShot(100,lambda:restore_startup(ui))
     sys.exit(app.exec())

@@ -51,6 +51,9 @@ def stage(key=runners.REFERENCE):
     base=runners.require(key)
     path=base/"multi-host.json"
     cfg=load(path)
+    if cfg.get("nativeMod") is True:
+        from . import mod_service
+        return mod_service.stage(base)
     previous_profile=path.read_bytes()
     root=Path(cfg["root"]).resolve(strict=True)
     target=(root/cfg["provider"]).resolve()
@@ -144,7 +147,8 @@ def verified_snapshot(provider, index, cfg):
     from .core import digest
     from .library import ordinary_path
     from startup_family import PLATE_POLICY
-    if index.get("platePolicy") != PLATE_POLICY:
+    from body_attachments import ATTACHMENT_POLICY
+    if index.get("platePolicy") != PLATE_POLICY or index.get("attachmentPolicy") != ATTACHMENT_POLICY:
         return False
     files = index.get("stagedFiles")
     from .stock_player import LAYERED_SCOPE
@@ -197,6 +201,9 @@ def snapshot_current(key):
     from .package_status import revision
     base = runners.require(key)
     cfg = load(base/"multi-host.json")
+    if cfg.get("nativeMod") is True:
+        from . import mod_service
+        return mod_service.current(base)
     idle(cfg)
     root = Path(cfg["root"]).resolve(strict=True)
     provider = (root/cfg["provider"]).resolve()
@@ -204,12 +211,18 @@ def snapshot_current(key):
         raise ValueError("Unsafe startup resource provider path")
     rows = list(discover(base))
     check_installed_catalog(base, rows)
+    from handling_info import session_current
+    from vehicle_fit import session_mounts
     try:
         index = load(provider/"index.json")
+        from .session_audio import verify as verify_audio
+        verify_audio(base, rows, provider, index, cfg)
         current = (index.get("packageStore")==storage_id(base) and
                    index["body"] == cfg["lastBody"] and
+                   index.get("importedMounts",[]) == sorted(session_mounts(rows)) and
                    index["models"] == sorted(row["modelId"] for row in rows) and
                    index.get("revisions") == {row["modelId"]:revision(row) for row in rows} and
+                   session_current(provider,[r["modelId"] for r in rows if r.get("privateHandlingInfo")]) and
                    verified_snapshot(provider,index,cfg))
     except (OSError,ValueError,TypeError,KeyError,zlib.error):
         current = False
@@ -217,6 +230,18 @@ def snapshot_current(key):
 
 
 def prepare_startup(key, *, verify=False):
+    # Only existing managed players can need an offline repair before
+    # snapshot_current performs its normal authoritative profile checks.
+    if key != runners.REFERENCE and key in runners.profiles():
+        base = runners.directory(key)
+        record = base / "runner.json"
+        if record.is_file() and (base / "multi-host.json").is_file():
+            from . import stock_player, player
+            player.regular(record)
+            binding = load(record)
+            if binding.get("originalVfs") and binding.get("managedSourceSha256"):
+                with locked():
+                    stock_player.repair_managed(base, load(record), print)
     if not snapshot_current(key):
         print("Startup changes pending. Preparing verified snapshot.",flush=True)
         stage(key)
@@ -239,11 +264,24 @@ def session_log_path(base, root):
     return parent/"studio-session.log"
 
 
+def check_legacy_meshlets(base, rows):
+    """A valid file digest may still describe a pre-fix GPU stream in an old snapshot."""
+    from .package_storage import installed
+    from native_preflight import check_package
+    for row in rows:
+        if row.get("meshletJointRevision") is None:
+            model = row["modelId"]
+            check_package(installed(base) / model, model)
+
+
 def launch(key=runners.REFERENCE, *, wait=False, options=None):
     """Launch a locally configured reference host with the current snapshot."""
     require_windows_runner()
     base=runners.require(key)
     cfg=load(base/"multi-host.json")
+    if cfg.get("nativeMod") is True:
+        from . import mod_service
+        return mod_service.launch(base, wait=wait, options=options)
     from .stock_player import SCOPE, LAYERED_SCOPE, LEGACY_LAYERED_SCOPE, LAYERED_NOTICE
     transport = cfg.get("transport")
     if transport == LEGACY_LAYERED_SCOPE:
@@ -254,6 +292,9 @@ def launch(key=runners.REFERENCE, *, wait=False, options=None):
         idle(cfg)
         index=load(provider/"index.json")
         from startup_family import PLATE_POLICY
+        from body_attachments import ATTACHMENT_POLICY
+        if index.get("attachmentPolicy") != ATTACHMENT_POLICY:
+            raise ValueError("Body attachments changed. Rebuild startup before launch.")
         if index.get("platePolicy") != PLATE_POLICY:
             raise ValueError("Startup plate policy changed. Rebuild startup before launch.")
         rows=refresh(base)
@@ -264,7 +305,19 @@ def launch(key=runners.REFERENCE, *, wait=False, options=None):
         from .package_status import revision, record_launch
         if "revisions" in index and index["revisions"]!={r["modelId"]:revision(r) for r in rows}:
             raise ValueError("Package content changed. Rebuild startup before launch.")
+        from vehicle_fit import session_mounts
+        if index.get("importedMounts",[])!=sorted(session_mounts(rows)):
+            raise ValueError("Wheel dimensions changed. Rebuild startup before launch.")
+        check_legacy_meshlets(base, rows)
+        from .session_audio import verify as verify_audio
+        engine_digest = verify_audio(base, rows, provider, index, cfg)
         expected={r["modelId"]:r.get("handlingOverrides",{}) for r in rows if r.get("privateHandlingInfo")}
+        drives={r["modelId"]:r.get("handlingProfile",r.get("donor")) for r in rows if r.get("privateHandlingInfo")}
+        if ("handlingProfiles" in index or any("handlingProfile" in r for r in rows)) and index.get("handlingProfiles")!=drives:
+            raise ValueError("Selected handling profiles changed. Rebuild startup before launch.")
+        from handling_info import session_current
+        if not session_current(provider,expected):
+            raise ValueError("Private handling owner changed. Rebuild startup before launch.")
         if (expected and index.get("handlingRevision")!=2) or index.get("handling",{})!=expected or (expected and
                 index.get("handlingDigest")!=hashlib.sha256((provider/"sdk_addons/vehiclehandling.zmt").read_bytes()).hexdigest()):
             raise ValueError("Handling catalog changed or missing. Rebuild startup before launch.")
@@ -272,7 +325,10 @@ def launch(key=runners.REFERENCE, *, wait=False, options=None):
         env=os.environ.copy()
         if direct:
             # Serialized with other Studio launches and profile-specific Play shortcuts.
-            idle({"process": "larp.exe" if cfg["process"].casefold() == "vodka.exe" else "vodka.exe"})
+            from . import runner_adapters as adapters
+            for other in adapters.ADAPTERS.values():
+                if other.executable != cfg["process"].casefold():
+                    idle({"process": other.executable})
             from .stock_vfs import prepare_launch
             info = runners.inspect(key)
             if (not info.get("original_vfs")
@@ -281,7 +337,8 @@ def launch(key=runners.REFERENCE, *, wait=False, options=None):
                 raise ValueError("Original runner snapshot changed. Prepare it again before Play.")
             from .stock_player import launch_environment
             env = launch_environment(env)
-            prepare_launch(runners.executable(key).parent, provider, index)
+            runtime = adapters.component_root(runners.executable(key).parent, info.get("profile_id"))
+            prepare_launch(runtime, provider, index)
         env.update(cfg["environment"])
         if key!=runners.REFERENCE:
             from .runner_storage import identity, reuse, startup_options
@@ -291,6 +348,13 @@ def launch(key=runners.REFERENCE, *, wait=False, options=None):
                              env, idle, provider, external=options is not None, play_options=live)
             if live:
                 options = tuple(live)
+            if direct and adapters.is_darner(info.get("profile_id")):
+                from . import darner
+                if options is not None:
+                    raise ValueError("Use the saved Darner settings to launch this player.")
+                original = Path(info["original_path"])
+                darner.environment(original, Path(cfg["arguments"][1]), env)
+                darner.seed_profile(original, env)
         env.pop("VEHICLE_FORGE_STARTUP_ARCHIVE",None)
         if cfg.get("archiveOverlay")=="startup-v1":
             env["VEHICLE_FORGE_STARTUP_ARCHIVE"]=cfg["privateArchive"]
@@ -300,6 +364,14 @@ def launch(key=runners.REFERENCE, *, wait=False, options=None):
             env["LOCALAPPDATA"]=str(runtime_home.parent)
         if key!=runners.REFERENCE:
             env.pop("LARP_MODS_DIR",None)
+        # ABI 0 has no startup callback. Only provide the verified manifest
+        # to session-aware menu features, never to the legacy loader.
+        env.pop("VISE_FORGE_SESSION_RESOURCES", None)
+        env.pop("VISE_FORGE_ENGINE_SHA256", None)
+        if rows and direct and transport == LAYERED_SCOPE:
+            env["VISE_FORGE_SESSION_RESOURCES"] = str(provider/"resources.tsv")
+            if engine_digest is not None:
+                env["VISE_FORGE_ENGINE_SHA256"] = engine_digest
         if rows and not direct:
             env["VISE_PRIVATE_STARTUP_ADDONS"]="1"
             env["VISE_VEHICLE_LABELS"]=str(provider/"vehicles.lang")

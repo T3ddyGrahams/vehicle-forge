@@ -6,10 +6,14 @@ This experimental path runs a byte-identical copy of a supported Windows x64 pro
 | --- | --- |
 | VODKA 0.9.0 | 815b6ab5012f08f1cb6d917ce56204da7303aa794b2c5ef74b22354ab74ecb87 |
 | LMB 0.8.1 standard | b5c223483973cadf346830588501bda7d236e008aa8fbc70b55db7ea39efda3d |
+| Darner 2026.12.26.01 | 6123c1d22903d987f9325cb4fb4a3a56f3a0195564e56394e9de61c49b67245c |
+| Darner 2026.12.25.01 | 8d4682890b4eab29722c6bb5cee10222394f2304fcde1ff04b975e34741ddc95 |
+
+See [release verification and evidence](RUNNER_PROFILES.md#darner-and-runner-updates) for the scope of each check.
 
 ## Set up
 
-1. Close the game and start Studio. In **Runner setup**, select the original VODKA 0.9.0 folder or the LARP More Better 0.8.1 folder with its standard `bin/larp.exe`. Leave the install lock and other original files in place. A version label alone is insufficient.
+1. Close the game and start Studio. In **Runner setup**, select the outer Darner folder, the original VODKA 0.9.0 folder or the LARP More Better 0.8.1 folder with its standard `bin/larp.exe`. Leave the install lock and other original files in place. A version label alone is insufficient.
 2. Choose **Check and prepare** if prompted. Keep [Vise Forge](GETTING_STARTED.md#choose-a-vise-version) selected and confirm the exact pairing. Studio prepares a private copy without a developer toolchain.
 3. Select authorized game files for title 1.0.2.1. Use a hardlink-capable local volume such as NTFS with at least 4.5 GiB free for each private startup archive. Keep exFAT workspaces separate from the game volume.
 4. Choose **Compile & Install**. Select **Launch Game**. Check F4 after loading a save. Use the same profile when updating or uninstalling a package. Recompile existing imported wheels to use the new visual bindings. Existing packages and editable projects are never silently rewritten.

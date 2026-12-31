@@ -5,12 +5,9 @@ its texture dictionaries are read. No game installation, keys or subprocess.
 """
 import json
 import struct
-import zlib
+from gta5_stream import TOTAL, inflate, tick, available
 
 import numpy as np
-
-MIB = 1024 * 1024
-LIMIT = 512 * MIB
 
 
 def page_bytes(flags):
@@ -31,15 +28,10 @@ class Resource:
         self.enhanced = version == versions[1]
         self.system = page_bytes(system)
         size = self.system + page_bytes(graphics)
-        if not self.system or size > LIMIT:
-            raise ValueError("Invalid resource page sizes or vehicle file too large.")
-        decoder = zlib.decompressobj(-15)
-        try:
-            self.data = decoder.decompress(memoryview(source)[16:], size + 1)
-        except zlib.error as exc:
-            raise ValueError("Damaged vehicle resource. Extract the mod again.") from exc
-        if not decoder.eof or len(self.data) != size:
-            raise ValueError("Incomplete vehicle resource. Select an intact mod.")
+        if not self.system:
+            raise ValueError("Invalid resource page sizes. Missing system data.")
+        kind = "texture dictionary" if version in (5,13) else "vehicle fragment"
+        self.data = inflate(memoryview(source)[16:], size, kind)
         self.budget = 500_000
         # Repeated references may share a small input but expand repeatedly
         # when converting skinned meshes or reconstructing wheel instances.
@@ -95,7 +87,7 @@ LEGACY_FORMATS = {21:87, 22:88, 32:28, 50:61, 28:65, 0x31545844:71, 0x33545844:7
 BLOCK = {71:8, 72:8, 74:16, 75:16, 77:16, 78:16, 80:8, 81:8, 83:16, 84:16, 98:16, 99:16}
 
 
-def write_top_level(r, texture, destination, remaining):
+def texture_header(r, texture):
     if r.enhanced:
         width, height = r.read(texture+24, "HH")
         fmt = r.uint(texture+31, "B")
@@ -104,6 +96,25 @@ def write_top_level(r, texture, destination, remaining):
         width, height = r.read(texture+80, "HH")
         fmt = LEGACY_FORMATS.get(r.uint(texture+88))
         field = texture+112
+    return width, height, fmt, field
+
+
+def better_detail(low, high):
+    # A companion can refine the spatial sampling, never the UV layout,
+    # channel meaning or colour space. Keep single- and dual-plane maps
+    # separate from colour data, especially signed normal channels.
+    w, h, fmt, _ = low
+    x, y, kind, _ = high
+    if not w or not h or x <= w or y <= h or x*h != w*y:
+        return False
+    if fmt == kind:
+        return fmt is not None
+    return any(fmt in group and kind in group for group in
+               ((28,87,74,77,98), (29,91,75,78,99), (61,80)))
+
+
+def write_top_level(r, header, destination, remaining):
+    width, height, fmt, field = header
     if not width or not height or width*height > 8192**2:
         raise ValueError("Invalid texture dimensions or texture over 64 megapixels.")
     if fmt in BLOCK:
@@ -120,7 +131,9 @@ def write_top_level(r, texture, destination, remaining):
         from PIL import Image
         raw = {61:"L",65:"L",87:"BGRA",88:"BGRX",91:"BGRA",93:"BGRX"}[fmt]
         mode = {"L":"L", "BGRA":"RGBA", "BGRX":"RGB"}[raw]
-        Image.frombytes(mode, (width,height), bytes(pixels), "raw", raw).save(destination, "PNG")
+        if width*height*8 > available():
+            raise ValueError("Not enough available memory to decode this texture. Close other apps and retry.")
+        Image.frombytes(mode, (width,height), pixels, "raw", raw).save(destination, "PNG")
     else:
         with destination.open("xb") as out:
             out.write(b"DDS ")
@@ -137,28 +150,41 @@ class Dictionaries:
         self.folder = folder
         self.files = {}
         self.sources = {}
-        self.remaining = 2*LIMIT
+        self.remaining = TOTAL
         self.entries_left = 16384
+        self.headers = {}
 
-    def collect(self, r, base, resource):
+    def collect(self, r, base, resource, *, companion_of=None):
         entries = r.pointers(base+48, optional=True)
         self.entries_left -= len(entries)
         if self.entries_left < 0:
             raise ValueError("Too many texture entries. Select a smaller vehicle library.")
+        named = {}
         for tex in entries:
-            if tex is None:
+            if tex is not None:
+                name = r.text(tex+40).strip().lower()
+                if name:
+                    named.setdefault(name,[]).append(tex)
+        for name, group in named.items():
+            tick()
+            previous = self.sources.setdefault(name,[])
+            old = len(previous)
+            previous.extend([resource]*len(group))
+            # Never replace embedded data, duplicate keys, an unrelated
+            # dictionary or a previously chosen local source.
+            if old and (old != 1 or previous[0] != companion_of or len(group) != 1):
                 continue
-            name = r.text(tex+40).strip().lower()
-            if not name:
+            header = texture_header(r,group[0])
+            if old and (name not in self.files or not better_detail(self.headers[name],header)):
                 continue
-            if name in self.sources:
-                self.sources[name].append(resource)
-                continue
-            self.sources[name] = [resource]
             # Never form a local path from a name embedded in an asset.
-            filename = f"{len(self.files)}.dds"
-            used = write_top_level(r, tex, self.folder/filename, self.remaining)
+            # Write a separate file so a failed read cannot spoil the base.
+            filename = "hi-"+self.files[name] if old else f"{len(self.files)}.dds"
+            used = write_top_level(r, header, self.folder/filename, self.remaining)
             if used:
+                if old:
+                    previous.reverse()
+                self.headers[name] = header
                 self.files[name] = filename
                 self.remaining -= used
 
@@ -172,9 +198,9 @@ class Dictionaries:
 FIELDS = [("<f2",i) for i in range(1,5)] + [("<f4",i) for i in range(1,5)] + [
     ("u1",4),("u1",4),("<u4",1),("<u2",1),("<u2",2),("u1",2),("<i2",2),("<i2",4)]
 CHANNELS = ("Position","BlendWeights","BlendIndices","Normal","Colour0","Colour1",
-            "TexCoord0","TexCoord1")
+            "TexCoord0","TexCoord1","TexCoord2","TexCoord3","TexCoord4","TexCoord5","TexCoord6","TexCoord7")
 DXGI = {2:7, 6:6, 10:3, 16:5, 24:10, 28:9, 30:8, 34:1}
-SEMANTICS = (0,16,20,4,24,25,28,29)
+SEMANTICS = (0,16,20,4,24,25,28,29,30,31,32,33,34,35)
 
 
 def channels(r, vb):

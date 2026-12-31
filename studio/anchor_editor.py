@@ -1,24 +1,42 @@
 import numpy as np
 from PySide6.QtWidgets import QApplication,QComboBox,QPushButton,QDoubleSpinBox,QHBoxLayout,QLabel,QCheckBox
 from PySide6.QtCore import Qt
-from fit_scene import guides,inspect_scene,guide_frame,occupant_units
+from fit_scene import guides,inspect_scene,guide_frame,occupant_units,estimated_axles
 
 def install(ui,layout):
     v=ui.view
     ui.edits=[]
     ui.redos=[]
     select=QComboBox()
-    select.addItems(["left","right","steering","lf","rf","lr","rr"])
-    layout.addWidget(QLabel("Occupant / steering / wheel anchors • Y up"))
+    for name,value in (("Left seat","left"),("Right seat","right"),("Steering wheel","steering"),
+                       ("Front left wheel","lf"),("Front right wheel","rf"),
+                       ("Rear left wheel","lr"),("Rear right wheel","rr")):
+        select.addItem(name,value)
+    select.setAccessibleName("Anchor")
+    select.setToolTip("Choose an anchor. Drag an axis or use the arrow keys. Hold Shift for finer moves. Ctrl+Z undoes a change.")
     layout.addWidget(select)
-    def pick(name):
-        select.setCurrentText(name)
+    def pick(name, *, highlight=True):
+        select.setCurrentIndex(select.findData(name))
         v.selected=name
+        if highlight and name in ui.wheels and ("anchor",name) not in v.selection:
+            ui.tree.clearSelection()
+            if ui.anchor_items[name].isHidden():ui.search.clear()
+            ui.anchor_items[name].setSelected(True)
+        elif highlight and name not in ui.wheels and any(("anchor",k) in v.selection for k in ui.wheels):
+            ui.tree.clearSelection()
         v.mode="move"
+        if hasattr(ui,"seats_panel"):ui.seats_panel.picked(name)
+        if hasattr(ui,"wheel_panel"):ui.wheel_panel.select(name)
         v.update()
-    select.activated.connect(lambda _:pick(select.currentText()))
+    def choose(_):
+        from project_sections import Page
+        key=select.currentData()
+        target=Page.WHEELS if key in ui.wheels else Page.INTERIOR
+        if ui.active_section!=target:ui.navigate(target)
+        if key in v.targets:pick(key)
+    select.activated.connect(choose)
     v.pick=pick
-    layout.addWidget(QLabel("Turn guides on in Source view to edit anchors"))
+
 
     def read():
         k=v.selected
@@ -28,23 +46,45 @@ def install(ui,layout):
         if k=="steering":return np.asarray(ui.p["config"]["steering_target"],float)
         w=ui.p["config"]["wheels"][k]
         return (ui.report["matrices"][w["node"]]@np.r_[w["point"],1])[:3]
+    pending={}
     def record(old):
+        k=v.selected
+        previous=pending.pop(k,None)
         if not np.allclose(old,read(),rtol=0,atol=1e-10):
-            ui.edits.append((v.selected,old,read()))
+            if k in ui.seat_fields and previous is not None:
+                # Restore the actual prior marker including automatic/manual
+                # provenance. An undo must not turn a detected seat into an override.
+                ui.edits.append(("seat",(k,previous[1]),(k,ui.p["config"]["seat_preview"][k].copy())))
+            elif k in ui.wheels and previous is not None:
+                w=ui.p["config"]["wheels"][k]
+                ui.edits.append(("wheel",(k,w["node"],previous[1]),(k,w["node"],w["point"].copy())))
+            else:ui.edits.append((k,old,read()))
             ui.redos.clear()
+            if k in ui.wheels:ui.update_status()
     def write(value,remember):
         k=v.selected
         old=read()
         cfg=ui.p["config"]
         if k in ui.seat_fields:
-            cfg["seat_preview"][k].update(position=value[:3].tolist(),yaw=float(value[3]),confidence="Manual")
+            current=cfg["seat_preview"][k]
+            original,saved=pending.setdefault(k,(old.copy(),current.copy()))
+            if np.allclose(value,original,rtol=0,atol=1.e-10):
+                cfg["seat_preview"][k]=saved
+                pending.pop(k,None)
+            else:
+                current.update(position=value[:3].tolist(),yaw=float(value[3]),confidence="Manual")
             ui.seat_fields[k].setText(", ".join(map(str,value)))
         elif k=="steering":
             cfg["steering_target"]=value[:3].tolist()
             ui.steering_field.setText(", ".join(map(str,value[:3])))
         else:
             w=cfg["wheels"][k]
-            w["point"]=(np.linalg.inv(ui.report["matrices"][w["node"]])@np.r_[value,1])[:3].tolist()
+            original,local=pending.setdefault(k,(old.copy(),w["point"].copy()))
+            if np.allclose(value,original,rtol=0,atol=1.e-10):
+                w["point"]=local
+                pending.pop(k,None)
+            else:
+                w["point"]=(np.linalg.inv(ui.report["matrices"][w["node"]])@np.r_[value,1])[:3].tolist()
             ui.wheels[k][1].setText(", ".join(map(str,w["point"])))
         update(ui)
         if remember:record(old)
@@ -53,12 +93,56 @@ def install(ui,layout):
         x=read()
         if i>=len(x):return
         mods=QApplication.keyboardModifiers()
-        step=v.degrees if i==3 else v.snap*(v.seat_units[i] if v.selected in ui.seat_fields or v.selected=="steering" else 1.)
+        step=v.degrees if i==3 else v.snap*v.seat_units[i]
         x[i]+=d*step*(.1 if mods&Qt.ShiftModifier else 10 if mods&Qt.ControlModifier else 1)
         write(x,True)
     def history(redo):
         src,dest=(ui.redos,ui.edits) if redo else (ui.edits,ui.redos)
         if not src:return
+        if src[-1][0]=="donor":
+            from donor_controls import restore
+            _,before,after=src[-1]
+            restore(ui,after if redo else before)
+            dest.append(src.pop())
+            return
+        if src[-1][0]=="handling":
+            _,before,after=src[-1]
+            ui.handling_panel.restore(after if redo else before)
+            dest.append(src.pop())
+            return
+        if src[-1][0]=="engine":
+            _,before,after=src[-1]
+            ui.engine_panel.restore(after if redo else before)
+            dest.append(src.pop())
+            return
+        if src[-1][0]=="material":
+            ui.material_editor.history(src,dest,redo)
+            return
+        if src[-1][0]=="wheel":
+            name,a,b=src[-1]
+            key,node,point=b if redo else a
+            w=ui.p["config"]["wheels"][key]
+            if node!=ui.wheels[key][0].currentText():
+                ui.say("The wheel’s reference changed. Restore it first.","warning")
+                return
+            w["point"]=point.copy()
+            ui.wheels[key][1].setText(", ".join(map(str,point)))
+            if ui.guides.isChecked() and ui.lod.currentIndex()==0 and not getattr(v,"lighting",None):
+                if ui.wheel_panel.active():pick(key,highlight=False)
+                update(ui)
+            dest.append(src.pop())
+            ui.update_status()
+            return
+        if src[-1][0]=="seat":
+            name,a,b=src.pop()
+            key,state=b if redo else a
+            ui.p["config"].setdefault("seat_preview",{})[key]=state.copy()
+            ui.seat_fields[key].setText(", ".join(map(str,[*state["position"],state.get("yaw",0)])))
+            if ui.guides.isChecked() and ui.lod.currentIndex()==0 and not getattr(v,"lighting",None):
+                if ui.seats_panel.active():pick(key,highlight=False)
+                update(ui)
+            dest.append((name,a,b))
+            return
         if src[-1][0]=="setup":
             k,a,b=src.pop()
             ui.restore_setup(b if redo else a)
@@ -74,6 +158,7 @@ def install(ui,layout):
     layout.addLayout(row)
     for title,attr,start in ((" mm","snap",10),("°","degrees",5)):
         spin=QDoubleSpinBox()
+        spin.setAccessibleName("Movement step" if attr=="snap" else "Rotation step")
         spin.setRange(.1,180)
         spin.setSuffix(title)
         spin.setValue(start)
@@ -100,8 +185,24 @@ def install(ui,layout):
             box.toggled.connect(lambda on,k=attr:(setattr(v,k,on),v.update()))
         row.addWidget(box)
 
+def refresh_guides(ui):
+    v=ui.view
+    if hasattr(ui,"wheel_panel"):ui.wheel_panel.available()
+    if not v.parts or getattr(v,"lighting",None):return
+    if ui.lod.currentIndex()==0 and ui.guides.isChecked():
+        ui.sync()
+        update(ui,True)
+    else:
+        v.clear_cabin()
+        v.lines=[]
+        v.targets={}
+        v.planes=[]
+        v.update()
+
+
 def toggle_occupants(ui):
-    if not ui.p or ui.nav.currentRow()!=4:return
+    from project_sections import Page
+    if not ui.p or ui.active_section!=Page.INTERIOR:return
     if ui.show_occupants.isChecked() and not ui.guides.isChecked():
         ui.guides.setChecked(True)
     elif ui.guides.isChecked() and ui.lod.currentIndex()==0:
@@ -135,14 +236,30 @@ def clear_native_pose(ui):
     if ui.p:update(ui)
 
 
+def _source_report(ui, cfg):
+    """Reuse only the current document's measurements across seats and wheels."""
+    # Geometry is immutable during editing. Material classifications can change
+    # in place. Donor fit, occupant placement and user edits still refresh below.
+    wheels=tuple((key,w.get("node"),tuple(w.get("point",())))
+                 for key,w in cfg.get("wheels",{}).items())
+    materials=tuple((m.get("name"),m.get("alphaMode")) for m in ui.doc.get("materials",()))
+    key=(id(ui.doc),id(ui.data),tuple(cfg["orientation"]),cfg.get("wheel_source"),
+         estimated_axles(cfg),wheels,materials)
+    if getattr(ui,"_measured_source",None)!=key:
+        ui.report=inspect_scene(ui.doc,ui.data,cfg)
+        ui._measured_source=key
+    return ui.report
+
+
 def update(ui,refresh=False):
     cfg=ui.p["config"]
-    if refresh:ui.report=inspect_scene(ui.doc,ui.data,cfg)
-    info=ui.report
+    info=_source_report(ui,cfg) if refresh else ui.report
     v=ui.view
     mid,v.basis=guide_frame(cfg,info,v.source_bounds)
     if refresh:
+        ref=placement=None
         ui.occupant_units=occupant_units(info)
+        ui.has_axle_scale=False
         # Reuse the same axle fit as native seat placement when configured.
         import reference_data
         from complex_drawable import scene_instances
@@ -153,11 +270,21 @@ def update(ui,refresh=False):
                 factors=np.diag(placement)[:3]
                 if np.isfinite(factors).all() and (factors>0).all():
                     ui.occupant_units=1./factors
+                    ui.has_axle_scale=True
             except (OSError,ValueError,KeyError,IndexError,ZeroDivisionError):
                 pass  # Offline preview still works before wheel setup.
     v.seat_units=np.broadcast_to(ui.occupant_units,(3,))
+    from project_sections import Page
+    if ui.active_section==Page.WHEELS and hasattr(ui,"wheel_panel"):
+        v.targets={k:((info["matrices"][w["node"]]@np.r_[w["point"],1])[:3]-mid)@v.basis
+                   for k,w in cfg.get("wheels",{}).items() if w["node"] in info["matrices"]}
+        ui.wheel_panel.draw(mid,getattr(ui,"has_axle_scale",False))
+        v.update()
+        return
+    seats=getattr(ui,"seats_panel",None) if ui.active_section==Page.INTERIOR else None
+    if refresh and seats:seats.prepare(info,ref,placement)
     capture=getattr(ui,"native_occupant_pose",None)
-    if capture is not None:
+    if capture is not None and (refresh or getattr(ui,"checked_capture",None) is not capture):
         from occupant_pose import placement
         try:
             if (capture["fit"]["donor"]!=ui.p["template"]
@@ -166,6 +293,7 @@ def update(ui,refresh=False):
                 ui.native_occupant_pose=capture=None
         except (OSError,ValueError,KeyError,IndexError):
             ui.native_occupant_pose=capture=None
+    ui.checked_capture=capture
     offline_sequence=ui.pose_state.currentData()=="offline_fixed_grip"
     if refresh:
         ui.offline_steering_sequence=None
@@ -258,4 +386,6 @@ def update(ui,refresh=False):
         if w["node"] in info["matrices"]:
             points[k]=(info["matrices"][w["node"]]@np.r_[w["point"],1])[:3]
     v.targets={k:(x-mid)@v.basis for k,x in points.items()}
+    if seats and seats.active():
+        seats.draw(mid,capture,driver_reference,offline)
     v.update()

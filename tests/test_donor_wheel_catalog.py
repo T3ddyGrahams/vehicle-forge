@@ -34,10 +34,34 @@ class DonorWheelCatalog(unittest.TestCase):
         records = mounts()
         self.assertEqual(wheel_records(records), records)
         body = fixture("example")
-        verify_wheel_catalog(body, "example", (records, bytes(8), bytes(8)))
+        checked = verify_wheel_catalog(body, "example", (records, bytes(8), bytes(8)))
+        self.assertEqual(checked, records)
         body[397] ^= 1
         with self.assertRaisesRegex(ValueError, "dimensions"):
             verify_wheel_catalog(body, "example", (records, bytes(8), bytes(8)))
+
+    def test_replaced_mesh_ownership_is_separate_from_mount_dimensions(self):
+        from vehicle_fit import wheel_catalog_flags,session_mounts
+        from copy import deepcopy
+        all_parts=["rims","tyres","brakediscs","calipers"]
+        pair=["tyres","rims"]
+        rows=[dict(modelId="stock",donorWheelCatalog=1),
+              dict(modelId="mixed",donorWheelCatalog=1,importedWheelAssembly=["rims"]),
+              dict(modelId="legacy",importedWheelAssembly=all_parts),
+              dict(modelId="new",importedWheelAssembly=all_parts,importedWheelMounts=1),
+              dict(modelId="rotors",importedWheelAssembly=pair,importedWheelMounts=1),
+              dict(modelId="prescaled",importedWheelAssembly=pair)]
+        first=deepcopy(rows)
+        self.assertEqual([wheel_catalog_flags(row) for row in rows],
+                         [(True,False),(True,False),(False,False),(False,True),(False,True),(False,False)])
+        self.assertEqual(session_mounts(rows),{"legacy","new","rotors"})
+        self.assertEqual(rows,first)
+        for invalid in (dict(importedWheelMounts=1),dict(importedWheelMounts=True,importedWheelAssembly=pair),
+                        dict(importedWheelMounts=1,importedWheelAssembly=["rims"]),
+                        dict(donorWheelCatalog=1,importedWheelAssembly=pair),
+                        dict(importedWheelMounts=1,importedWheelAssembly=pair,donorWheelCatalog=1)):
+            with self.assertRaises(ValueError):
+                wheel_catalog_flags(invalid)
 
     def test_body_alone_cannot_register_a_wheel_header(self):
         body = fixture("example")

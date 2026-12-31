@@ -3,10 +3,11 @@ from functools import partial
 import os
 import traceback
 from pathlib import Path
-from PySide6.QtCore import QThread
+from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QComboBox, QFormLayout, QLineEdit, QFileDialog, QPlainTextEdit,
-    QWidget, QScrollArea, QMessageBox, QProgressBar, QInputDialog)
+    QWidget, QScrollArea, QMessageBox, QProgressBar, QInputDialog, QSizePolicy)
+import design
 import game_resources as resources
 from reference_data import prepare
 
@@ -30,7 +31,7 @@ def authorization_control(parent, layout):
     from PySide6.QtWidgets import QCheckBox
     box = QCheckBox("Allow local processing of protected game files")
     layout.addWidget(box)
-    note = QLabel("Confirm only if you have the necessary rights for the selected folder. "
+    note = QLabel("Confirm only if you have the necessary rights for the selected folder.\n"
                   "Leave unchecked to use clear files or an authorized export." +
                   (f" This includes the configured local provider on port {provider_port()}." if provider_port() else ""))
     if export_only():
@@ -39,6 +40,7 @@ def authorization_control(parent, layout):
         note.setText("This version reads clear game files. Protected startup data requires a separate "
                      "authorized META/XML export.")
     note.setWordWrap(True)
+    note.setObjectName("muted")
     layout.addWidget(note)
     parent.permission_scope = None
     def remember(checked):
@@ -159,88 +161,200 @@ class Work(QThread):
             self.failure = exc.with_traceback(None)
 
 
+def fit_setup(dialog, scroll):
+    """Fit the current page and keep navigation above the taskbar as details open."""
+    dialog.layout().activate()
+    body = scroll.widget()
+    margins = dialog.layout().contentsMargins()
+    width = max(300, dialog.width() - margins.left() - margins.right())
+    height = body.layout().totalHeightForWidth(width)
+    if height < 0:
+        height = body.sizeHint().height()
+    target = height + dialog.height() - scroll.height() + design.S
+    area = dialog.screen().availableGeometry()
+    dialog.resize(dialog.width(), min(max(192, target), int(area.height() * .88)))
+    if dialog.isVisible():
+        frame = dialog.frameGeometry()
+        x = max(area.left(), min(frame.left(), area.right() - frame.width() + 1))
+        y = max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1))
+        if (x, y) != (frame.left(), frame.top()):
+            dialog.move(x, y)
+
+
 class Resources(QDialog):
     def __init__(self, parent, *, close_when_ready=False):
         super().__init__(parent)
         self.close_when_ready=close_when_ready
         self.setWindowTitle("Original game files & resources")
-        self.resize(800, 570)
         layout = QVBoxLayout(self)
-        help_text = QLabel("Choose your authorized game data folder. Studio detects the build and prepares "
-                           "verified resources locally. Processing protected game resources may require authorization. "
-                           "You are responsible for ensuring you have the necessary rights. "
-                           "Use Advanced for separate resource locations.")
-        help_text.setWordWrap(True)
-        layout.addWidget(help_text)
+        layout.setContentsMargins(design.L, design.M, design.L, design.M)
+        layout.setSpacing(design.S)
+        title = QHBoxLayout()
+        title.setSpacing(design.S)
+        symbol = QLabel()
+        symbol.setPixmap(design.icon("cube", design.COLORS["accent"]).pixmap(design.XL, design.XL))
+        title.addWidget(symbol)
+        heading = QLabel("Game resources")
+        heading.setObjectName("hero")
+        title.addWidget(heading, 1)
+        layout.addLayout(title)
+        self.instructions = QLabel("Browse to prepare your authorized game files, or paste the folder path "
+                                   "and choose Scan and prepare.")
+        self.instructions.setWordWrap(True)
+        self.instructions.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+        layout.addWidget(self.instructions)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.scroll.setMinimumHeight(96)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.controls = QWidget()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self.controls)
-        layout.addWidget(scroll, 3)
-        form = QFormLayout(self.controls)
+        self.scroll.setWidget(self.controls)
+        layout.addWidget(self.scroll, 1)
+        body = QVBoxLayout(self.controls)
+        body.setContentsMargins(0, design.XS, design.S, 0)
+        body.setSpacing(design.S)
+        form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        bar = QHBoxLayout()
-        self.names = QComboBox()
-        bar.addWidget(self.names, 1)
-        def button(row, text, callback):
+        form.setSpacing(design.S)
+        body.addLayout(form)
+
+        def button(row, text, callback, tip, symbol=""):
             b = QPushButton(text)
             b.setAutoDefault(False)
-            if text == "Scan and prepare":
-                b.setObjectName("primary")
+            if symbol:
+                b.setIcon(design.icon(symbol))
+            b.setToolTip(tip)
             b.clicked.connect(callback)
             row.addWidget(b)
-        button(bar, "New", self.new)
-        button(bar, "Remove", self.remove)
+            return b
+
+        bar = QHBoxLayout()
+        self.names = QComboBox()
+        self.names.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.names.setMinimumContentsLength(12)
+        self.names.setAccessibleName("Resource profile")
+        self.names.setToolTip("A profile keeps the game paths for one installation together.")
+        bar.addWidget(self.names, 1)
+        button(bar, "New", self.new, "Create a separate set of paths.", "add")
+        self.remove_profile = button(bar, "Remove", self.remove,
+                                     "Remove the profile. Game files and cached data stay in place.")
         form.addRow("Resource profile", bar)
         self.fields = {}
         self.advanced = QWidget()
         advanced_form = QFormLayout(self.advanced)
-        advanced_form.setContentsMargins(0, 0, 0, 0)
+        compact = self.screen().availableGeometry().height() < 520
+        advanced_form.setContentsMargins(0, 0, 0, design.M if compact else 0)
+        advanced_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        advanced_form.setHorizontalSpacing(design.S)
+        advanced_form.setVerticalSpacing(design.XS)
         self.advanced.hide()
         for key, label in zip(resources.FIELDS, resources.LABELS):
             row = QHBoxLayout()
+            row.setSpacing(design.S)
             field = self.fields[key] = QLineEdit()
-            row.addWidget(field)
-            button(row, "Browse…", partial(self.browse, key))
+            field.setAccessibleName(label)
+            row.addWidget(field, 1)
+            browse = button(row, "Browse…", partial(self.browse, key), "Select " + label.lower() + ".")
+            browse.setAccessibleName("Browse for " + label.lower())
             if key == "directory":
+                self.browse_directory = browse
+                browse.setToolTip("Select the original game folder to detect the version and prepare its resources locally.")
+                field.setPlaceholderText("Choose a folder or paste its path")
                 form.addRow(label, row)
             else:
                 advanced_form.addRow(label, row)
+        self.authorization = authorization_control(self, body)
         self.toggle = QPushButton("Advanced · separate files and profiles")
         self.toggle.setCheckable(True)
         self.toggle.setAutoDefault(False)
-        self.toggle.toggled.connect(self.advanced.setVisible)
-        form.addRow(self.toggle)
-        form.addRow(self.advanced)
-        actions = QHBoxLayout()
-        for text, op in (("Scan and prepare", "discover"), ("Check files", "check"),
-                         ("Save and activate", "save")):
-            button(actions, text, partial(self.start, op))
+        self.toggle.setToolTip("Choose individual resources when they are stored in separate locations.")
+        self.toggle.setIcon(design.icon("chevron-right"))
+        self.toggle.setStyleSheet("QPushButton {text-align:left; font-weight:600}")
+        self.toggle.toggled.connect(self.show_advanced)
+        body.addWidget(self.toggle)
+        body.addWidget(self.advanced)
         manual = QPushButton("Prepare from selected files")
         manual.setAutoDefault(False)
+        manual.setToolTip("Prepare resources from the paths above instead of scanning a folder.")
         manual.clicked.connect(partial(self.start, "prepare"))
         advanced_form.addRow(manual)
-        self.authorization = authorization_control(self, layout)
-        self.fields["directory"].textChanged.connect(lambda value: set_authorization_scope(self, value))
-        set_authorization_scope(self, self.fields["directory"].text())
-        form.addRow(actions)
+        body.addStretch()
+
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.hide()
         layout.addWidget(self.progress)
         self.output = QPlainTextEdit()
+        self.output.setAccessibleName("Resource status")
         self.output.setReadOnly(True)
-        layout.addWidget(self.output, 1)
+        self.output.setFixedHeight((2 if compact else 3) * self.output.fontMetrics().lineSpacing() + 20)
+        layout.addWidget(self.output)
+        footer = QHBoxLayout()
+        footer.setSpacing(design.S)
+        self.close_action = button(footer, "Close", self.reject, "Close this dialog without starting a new scan.")
+        self.close_action.setObjectName("ghost")
+        footer.addStretch()
+        self.action_bar = QWidget()
+        actions = QHBoxLayout(self.action_bar)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(design.S)
+        button(actions, "Check files", partial(self.start, "check"), "Check the selected paths without saving.")
+        button(actions, "Save and activate", partial(self.start, "save"),
+               "Save these paths as the active profile. Prepare resources before compiling.")
+        self.scan = button(actions, "Scan and prepare", partial(self.start, "discover"),
+                           "Detect the game version and prepare verified resources locally.")
+        footer.addWidget(self.action_bar)
+        layout.addLayout(footer)
+        self.fields["directory"].textChanged.connect(lambda value: set_authorization_scope(self, value))
+        self.fields["directory"].textChanged.connect(self.update_primary)
+        set_authorization_scope(self, self.fields["directory"].text())
+        self.update_primary("")
         self.task = None
         self.names.currentTextChanged.connect(self.load)
         self.reload()
+        self.resize(min(688, int(self.screen().availableGeometry().width() * .92)), 390)
+        fit_setup(self, self.scroll)
+
+    def update_primary(self, value):
+        # Browsing starts discovery directly. A pasted path uses the footer action.
+        selected = bool(value.strip())
+        if self.scan.objectName() == "primary" and selected:
+            return
+        for button, primary in ((self.browse_directory, not selected), (self.scan, selected)):
+            name = "primary" if primary else ""
+            if button.objectName() != name:
+                button.setObjectName(name)
+                button.style().unpolish(button)
+                button.style().polish(button)
+        color = design.COLORS["ink" if selected else "dark"]
+        self.browse_directory.setIcon(design.icon("folder", color))
+
+    def show_advanced(self, visible):
+        self.instructions.setVisible(not visible)
+        self.advanced.setVisible(visible)
+        self.toggle.setIcon(design.icon("chevron-down" if visible else "chevron-right"))
+        fit_setup(self, self.scroll)
+        if visible:
+            QTimer.singleShot(0, self.align_advanced)
+        else:
+            self.scroll.verticalScrollBar().setValue(0)
+
+    def align_advanced(self):
+        if self.toggle.isChecked():
+            self.scroll.verticalScrollBar().setValue(max(0, self.toggle.y() - design.XS))
+
+    def set_controls_enabled(self, enabled):
+        self.controls.setEnabled(enabled)
+        self.action_bar.setEnabled(enabled)
 
     def reload(self):
         try:
             self.data = resources.read()
         except (ValueError, OSError) as exc:
             self.output.setPlainText(str(exc))
-            self.controls.setEnabled(False)
+            self.set_controls_enabled(False)
             return
         self.names.blockSignals(True)
         self.names.clear()
@@ -251,10 +365,11 @@ class Resources(QDialog):
 
     def load(self, name):
         row = self.data["profiles"].get(name, {})
+        self.remove_profile.setEnabled(name in self.data["profiles"])
         for key, field in self.fields.items():
             field.setText(row.get(key, ""))
         self.output.setPlainText("Active profile: " + (self.data["active"] or "none") +
-            "\nUse Check files to check this selection. Offline editing does not require game data.")
+            "\nYou can import and edit vehicles offline without game files.")
 
     def new(self):
         name, ok = QInputDialog.getText(self, "New profile", "Profile name")
@@ -320,7 +435,8 @@ class Resources(QDialog):
                 notes = ["Saved. Prepare before native compilation."]
             resources.save(name, fields)
             return None, ["Active profile: " + name, *notes]
-        self.controls.setEnabled(False)
+        self.set_controls_enabled(False)
+        self.close_action.setEnabled(False)
         self.progress.show()
         self.output.setPlainText("Checking local inputs and preparing references…"
                                  if op in ("discover","prepare") else "Working…")
@@ -332,7 +448,8 @@ class Resources(QDialog):
         worker, self.task = self.task, None
         worker.deleteLater()
         self.progress.hide()
-        self.controls.setEnabled(True)
+        self.close_action.setEnabled(True)
+        self.set_controls_enabled(True)
         if worker.error:
             self.output.setPlainText("Resource preparation could not finish. Check the selected files and build requirements, then retry.")
             dialog=QMessageBox(self)
@@ -348,6 +465,7 @@ class Resources(QDialog):
                 field.setText(row.get(k, ""))
         try:
             self.data = resources.read()
+            self.remove_profile.setEnabled(self.names.currentText() in self.data["profiles"])
         except (OSError, ValueError) as exc:
             notes.append(str(exc))
         self.output.setPlainText("\n".join(notes))

@@ -8,6 +8,27 @@ from vehicle_runtime import layered_startup as startup, stock_vfs as vfs
 from vehicle_runtime.core import digest, load, save
 
 
+def write_provider(provider, models, private):
+    keys = vfs.stream_keys(models, private)
+    data = {"sdk_addons/" + name: name.encode() for name in keys}
+    data["resources.tsv"] = "".join(f"{n}\t{h}\n" for n, h in keys.items()).encode()
+    data["vehicles.lang"] = b""
+    data["startup.deflate"] = b"private"
+    if private:
+        data[vfs.HANDLING] = b"catalogue"
+    handling = {model: {} for model in private}
+    data[startup.PATCH] = startup.instructions(models, handling)
+    for name, payload in data.items():
+        dest = provider / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(payload)
+    files = {name: digest(provider / name) for name in data}
+    index = dict(layeredVfs=True, stagedFiles=files, body="verified", models=models, handling=handling,
+                      handlingDigest=files.get(vfs.HANDLING), revisions=dict.fromkeys(models, "0" * 64))
+    save(provider / "index.json", index)
+    return index
+
+
 class LayeredVFS(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -18,23 +39,63 @@ class LayeredVFS(unittest.TestCase):
 
     def publish(self, models, private):
         self.provider = self.root / ("provider-" + str(len(models)))
-        keys = vfs.stream_keys(models, private)
-        data = {"sdk_addons/" + name: name.encode() for name in keys}
-        data["resources.tsv"] = "".join(f"{n}\t{h}\n" for n, h in keys.items()).encode()
-        data["vehicles.lang"] = b""
-        data["startup.deflate"] = b"private"
-        if private:
-            data[vfs.HANDLING] = b"catalogue"
-        handling = {model: {} for model in private}
-        data[startup.PATCH] = startup.instructions(models, handling)
-        for name, payload in data.items():
-            dest = self.provider / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(payload)
-        files = {name: digest(self.provider / name) for name in data}
-        self.index = dict(layeredVfs=True, stagedFiles=files, body="verified", models=models, handling=handling,
-                          handlingDigest=files.get(vfs.HANDLING), revisions=dict.fromkeys(models, "0" * 64))
-        save(self.provider / "index.json", self.index)
+        self.index = write_provider(self.provider, models, private)
+
+    def _consume(self, *, fallback=False):
+        root = self.root / (".vf-install-" + "0"*32) / "next"
+        dest = root / "VehicleForge/runtime/mods"
+        dest.parent.mkdir(parents=True)
+        self.provider.rename(root / ".compiled")
+        src = root / ".compiled"
+        from contextlib import nullcontext
+        unavailable = patch.object(Path, "hardlink_to", side_effect=OSError("exFAT")) if fallback else nullcontext()
+        with unavailable:
+            vfs.stage_layer(src, dest, body="verified", revisions=self.index["revisions"],
+                            private_aliases=True, consume_scratch=True)
+        self.assertTrue((src/"startup.deflate").is_file())
+        self.assertFalse(any((src/"sdk_addons").iterdir()))
+        for name in ("example.zft", "second_hi.zft", "second_handlinginfo.zmt"):
+            file, alias = dest/"stream/addon"/name, dest/"common/sdk_addons"/name
+            self.assertEqual(file.read_bytes(), name.encode())
+            self.assertEqual(file.read_bytes(), alias.read_bytes())
+            if fallback:
+                self.assertFalse(file.samefile(alias))
+
+    def test_move_disposable_generation_without_copying_original(self):
+        self._consume()
+
+    def test_move_scratch_on_filesystem_without_links(self):
+        self._consume(fallback=True)
+
+    def test_dispose_only_exact_remaining_generated_files(self):
+        self._consume()
+        src = self.root / (".vf-install-" + "0"*32) / "next/.compiled"
+        dst = src.parent / "VehicleForge/runtime/mods"
+        expected = digest(src / "index.json")
+        extra = src / "private.txt"
+        extra.write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            vfs.finish_scratch(src, dst, self.index, expected)
+        self.assertEqual(extra.read_bytes(), b"keep")
+        self.assertTrue((src / "resources.tsv").is_file())
+        extra.unlink()
+        (src / "startup.deflate").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "changed"):
+            vfs.finish_scratch(src, dst, self.index, expected)
+        self.assertTrue((src / "index.json").is_file())
+        self.assertEqual((src / "startup.deflate").read_bytes(), b"changed")
+        (src / "startup.deflate").write_bytes(b"private")
+        vfs.finish_scratch(src, dst, self.index, expected)
+        self.assertFalse(src.exists())
+        self.assertTrue((dst / "stream/addon/example.zft").is_file())
+
+    def test_cannot_consume_existing_provider(self):
+        with self.assertRaisesRegex(ValueError, "disposable"):
+            vfs.stage_layer(self.provider, self.layer, body="verified", revisions=self.index["revisions"],
+                            private_aliases=True, consume_scratch=True)
+        self.assertFalse(self.layer.exists())
+        for name, checksum in self.index["stagedFiles"].items():
+            self.assertEqual(digest(self.provider/name), checksum)
 
     def prepare(self):
         return vfs.prepare_launch(self.root, self.provider, self.index)

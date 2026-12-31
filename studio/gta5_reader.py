@@ -24,6 +24,7 @@ PARAMETERS = ("PlateBgSampler PlateBgBumpSampler FontSampler FontNormalSampler D
               "NumLetters LetterSize LetterIndex2 LetterIndex1 bDebugDisplayDamageMap "
               "bDebugDisplayDamageScale matDiffuseColorTint DiffuseSampler BumpSampler SpecSampler DetailSampler DirtSampler "
               "DiffuseTex BumpTex DetailTex SpecularTex DirtTex EnvironmentSampler "
+              "DiffuseSampler2 DiffuseTex2 BumpSampler2 BumpTex2 SpecSampler2 SpecularTex2 "
               "matDiffuseColor specularFalloffMult specularIntensityMult specularFresnel "
               "reflectivePower bumpiness specMapIntMask emissiveMultiplier detailSettings "
               "dirtLevel dirtLevelMod dirtColor envEffScale globalAnimUV0 globalAnimUV1").split()
@@ -225,7 +226,7 @@ def lights(r, root):
             val(node,key,r.uint(pos+offset,fmt))
 
 
-def read_vehicle(parts, folder):
+def read_vehicle(parts, folder, *, texture_pairs=None):
     r = Resource(parts["model.yft"], (162,171))
     root = ET.Element("Fragment")
     address = r.ptr(0x30)
@@ -244,6 +245,8 @@ def read_vehicle(parts, folder):
             dictionary = Resource(data,(13,5))
             if dictionary.enhanced != r.enhanced:
                 raise ValueError("Select texture dictionaries from the same edition.")
-            textures.collect(dictionary,0,name)
+            textures.collect(dictionary,0,name,companion_of=(texture_pairs or {}).get(name))
+            # The next dictionary must not overlap a previous page buffer.
+            del dictionary
     textures.finish()
     return root

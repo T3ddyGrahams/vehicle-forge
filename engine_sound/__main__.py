@@ -44,6 +44,9 @@ def project_engine(path):
             project = json.loads(archive.read(entries[0]).decode("utf-8-sig"))
     else:
         project = read_json(path)
+    if isinstance(project, dict) and "engineSound" in project:
+        from .settings import installed_recipe
+        return project["modelId"], installed_recipe(project)
     config = project.get("config") if isinstance(project, dict) else None
     if not isinstance(config, dict) or "engine" not in config:
         raise ValueError(f"{path.name}: config.engine is missing, see docs/ENGINE_SOUND.md")

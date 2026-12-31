@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,7 +20,8 @@ class PlayerTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name).resolve()
         self.exe=self.root/"vodka.exe"
-        self.exe.write_bytes(b"synthetic host")
+        # Folder discovery validates the PE machine before consulting the pairing policy.
+        self.exe.write_bytes(b"MZ" + bytes(58) + struct.pack("<I4sH", 64, b"PE\0\0", 0x8664) + b"synthetic host")
         self.host=player.digest(self.exe)
         self.files={name:name.encode() for name in policy.UPSTREAM_097}
         self.pair={name:hashlib.sha256(data).hexdigest() for name,data in self.files.items()}

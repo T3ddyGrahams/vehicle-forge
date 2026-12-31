@@ -191,6 +191,16 @@ def prepare_vehicle_compiler():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 1 and os.name == "nt":
+        sys.path.insert(0, str(ROOT))
+        try:
+            from vehicle_runtime.app_update import redirect
+            if redirect():
+                raise SystemExit(0)
+        except ImportError:
+            pass  # A partial installation must still reach local recovery.
+        finally:
+            sys.path.pop(0)
     try:
         site = prepare(offline=sys.argv[1:] == ["--verify-offline"])
         # Only the editor dependencies are needed to display the first-launch agreement.

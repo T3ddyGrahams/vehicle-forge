@@ -6,11 +6,11 @@
 
 The local source preview awaits approval. After publication use [GitHub Code → Download ZIP](https://github.com/zexrox/vehicle-forge/archive/refs/heads/main.zip). Upgrades use fresh extraction. The built-in reader supports selected OPEN GTA V vehicle layouts. Existing converted projects and GLB/glTF remain available.
 
-Unpublished working tree based on [08246b9cc8b062ef3d542cd7403f879e65134fc0](https://github.com/zexrox/vehicle-forge/commit/08246b9cc8b062ef3d542cd7403f879e65134fc0).
-Registry base [08246b9cc8b062ef3d542cd7403f879e65134fc0](https://github.com/zexrox/vehicle-forge/commit/08246b9cc8b062ef3d542cd7403f879e65134fc0).
+Unpublished working tree based on [b1e9ac99ed776ff8d0f39dbb6f35a5ddfc552cde](https://github.com/zexrox/vehicle-forge/commit/b1e9ac99ed776ff8d0f39dbb6f35a5ddfc552cde).
+Registry base [b1e9ac99ed776ff8d0f39dbb6f35a5ddfc552cde](https://github.com/zexrox/vehicle-forge/commit/b1e9ac99ed776ff8d0f39dbb6f35a5ddfc552cde).
 Last green CI unavailable.
 
-Regression status: not recorded (no per-test results)
+Regression status: incomplete (no per-test results)
 
 [Dashboard](dashboard.svg) · [Methodology](../../docs/PROGRESS.md)
 
@@ -90,7 +90,7 @@ Complete native transition verification remains open. · [docs/RELEASE.md](../..
 
 **In development** · Recorded evidence (no current test results). Recorded state was in development.
 
-Progressive, topology-aware reduction preserves separate sheets and small sections at greater vertex cost. GPU costs, memory and native transitions remain unmeasured. · [ROADMAP.md](../../ROADMAP.md) · [compiler/complex_drawable.py](../../compiler/complex_drawable.py) · [compiler/wheel_lod.py](../../compiler/wheel_lod.py) · [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md) · [`test_lod_keeps_separate_panel_faces_and_tiny_fixed_trim`](../../tests/test_panels.py) · [`test_lod_does_not_flatten_a_nonzero_uv_triangle`](../../tests/test_wheel_shader.py) · [#25](https://github.com/zexrox/vehicle-forge/issues/25) · [#33](https://github.com/zexrox/vehicle-forge/issues/33)
+Progressive, topology-aware reduction preserves separate sheets and small sections at greater vertex cost. GPU costs, memory and native transitions remain unmeasured. · [ROADMAP.md](../../ROADMAP.md) · [compiler/complex_drawable.py](../../compiler/complex_drawable.py) · [compiler/wheel_lod.py](../../compiler/wheel_lod.py) · [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md) · [`test_lod_keeps_separate_panel_faces_and_tiny_fixed_trim`](../../tests/test_panels.py) · [`test_lod_does_not_flatten_a_nonzero_uv_triangle`](../../tests/test_wheel_shader.py) · [`test_lod_keeps_tiny_trim_in_the_same_primitive_as_a_large_surface`](../../tests/test_wheel_shader.py) · [#25](https://github.com/zexrox/vehicle-forge/issues/25) · [#33](https://github.com/zexrox/vehicle-forge/issues/33)
 
 ## Materials, textures and shaders
 
@@ -114,9 +114,9 @@ Kiri native render and documented GTA V conversion; scope is reference builds. *
 
 ### Native paint, glass, reflection and texture parity across diverse lighting/LODs
 
-**In development** · Documented evidence. Recorded state was in development.
+**In development** · Recorded evidence (no current test results). Recorded state was in development.
 
-Material parity and broader native checks remain open. · [ROADMAP.md](../../ROADMAP.md) · [#11](https://github.com/zexrox/vehicle-forge/issues/11)
+Authored surface response, specular gain and compatible glass coverage verified by native readback. Preview-only controls, missing channels at lower detail and visual limits are listed per property. · [ROADMAP.md](../../ROADMAP.md) · [docs/NATIVE_MATERIALS.md](../../docs/NATIVE_MATERIALS.md) · [compiler/material_edits.py](../../compiler/material_edits.py) · [`test_native_single_variable_material_pairs`](../../tests/test_material_edits.py) · [`test_scalar_specular_gain_is_applied_once_on_an_authored_gta_surface`](../../tests/test_material_edits.py) · [`test_glass_coverage_is_linear_uv_compatible_and_keeps_source_colour`](../../tests/test_material_edits.py) · [#11](https://github.com/zexrox/vehicle-forge/issues/11)
 
 ### Preserve visible glass and avoid invalid material/section links (offline)
 
@@ -166,7 +166,7 @@ Nine imported vehicles including unseen Octavia; scope of state/LOD coverage lim
 
 **Automated test validated** · Recorded evidence (no current test results). Recorded state was automated test validated.
 
-Studio marker, override and surface editing tests. · [docs/LIGHTING.md](../../docs/LIGHTING.md) · [`test_all_markers_and_suspend_single_override`](../../studio/test_emitter_panel.py) · [`test_edit_restore_and_reopen`](../../studio/test_lighting_panel.py) · [#14](https://github.com/zexrox/vehicle-forge/issues/14)
+Emitter assignments and explicit poses affect supported joints. Surface emission is separate from preview playback, optical estimates and game-controlled switching. · [docs/LIGHTING.md](../../docs/LIGHTING.md) · [docs/NATIVE_LIGHTING.md](../../docs/NATIVE_LIGHTING.md) · [studio/light_simulator.py](../../studio/light_simulator.py) · [`test_all_markers_and_suspend_single_override`](../../studio/test_emitter_panel.py) · [`test_edit_restore_and_reopen`](../../studio/test_lighting_panel.py) · [`test_live_native_pivot_aim_and_suspended_edits`](../../studio/test_light_simulator.py) · [`test_preview_assignment_is_separate_from_persistent_edit`](../../studio/test_light_simulator.py) · [`test_nested_signal_keeps_absolute_target_when_beam_turns`](../../tests/test_native_lighting.py) · [#14](https://github.com/zexrox/vehicle-forge/issues/14)
 
 ### Imported rear LED surfaces brighten and restore with braking
 
@@ -182,9 +182,9 @@ Partial native states; full surface switching and transition coverage incomplete
 
 ### Independent low/high origins and DRL, fog, center stop and output disabling
 
-**In development** · Documented evidence. Recorded state was in development.
+**In development** · Recorded evidence (no current test results). Recorded state was in development.
 
-Shared effective headlamp origin; remaining emitters and output disabling unverified. · [docs/LIGHTING.md](../../docs/LIGHTING.md) · [#14](https://github.com/zexrox/vehicle-forge/issues/14)
+Generic emitters use per-LOD vertex colours and a single sRGB transfer. LMB night captures confirm the amber surface correction. Edited headlamp axes preserve the absolute pose of nested turn signals. Verified optional joints accept explicit positions. Aim, projected light shape and native switching require independent visual checks. · [docs/LIGHTING.md](../../docs/LIGHTING.md) · [compiler/lamp_pose.py](../../compiler/lamp_pose.py) · [docs/NATIVE_LIGHTING.md](../../docs/NATIVE_LIGHTING.md) · [compiler/complex_drawable.py](../../compiler/complex_drawable.py) · [compiler/native_materials.py](../../compiler/native_materials.py) · [`test_optional_plate_joint_requires_edit_and_keeps_mirror_off`](../../studio/test_light_simulator.py) · [`test_emission_mask_survives_non_lamp_parent`](../../tests/test_native_lighting.py) · [`test_native_emitter_and_body_output_at_each_lod`](../../tests/test_emission_colours.py) · [`test_selects_template_and_joint_within_current_level`](../../tests/test_emission_colours.py) · [#14](https://github.com/zexrox/vehicle-forge/issues/14)
 
 ### Shared source lamp colors, neutral LED regions and channel conversion
 
@@ -458,9 +458,9 @@ Long-term goal. · [ROADMAP.md](../../ROADMAP.md)
 
 ### Custom native liveries and advanced paint options
 
-**Not implemented** · Documented evidence. Recorded state was not implemented.
+**In development** · Recorded evidence (no current test results). Recorded state was in development.
 
-Long-term goal. · [ROADMAP.md](../../ROADMAP.md)
+The importer and compiler preserve supported printed surfaces and layers. Editing arbitrary native graphics and paint variants remains open. · [ROADMAP.md](../../ROADMAP.md) · [compiler/gta5_livery.py](../../compiler/gta5_livery.py) · [compiler/source_livery.py](../../compiler/source_livery.py) · [studio/livery_controls.py](../../studio/livery_controls.py) · [`test_linear_coverage_and_neutral_sponsor`](../../tests/test_source_livery.py)
 
 ### Vehicle-specific extras and special abilities
 
@@ -478,9 +478,9 @@ Roadmap goal; no validated custom instrument authoring. · [ROADMAP.md](../../RO
 
 ### Independent native engine audio authoring
 
-**Not implemented** · Documented evidence. Recorded state was not implemented.
+**In development** · Documented evidence. Recorded state was in development.
 
-The optional standalone synthesizer calculates sound from engine parameters. Native engine authoring, imported recordings and in-game audio acceptance remain open. · [ROADMAP.md](../../ROADMAP.md) · [docs/ENGINE_SOUND.md](../../docs/ENGINE_SOUND.md) · [engine_sound/design.py](../../engine_sound/design.py) · [#40](https://github.com/zexrox/vehicle-forge/issues/40)
+Studio selects an independent native voice and offers parameter-based sound, preview and local reference audio. Full custom native audio authoring and broader in-game qualification remain open. · [ROADMAP.md](../../ROADMAP.md) · [docs/ENGINE_SOUND.md](../../docs/ENGINE_SOUND.md) · [engine_sound/design.py](../../engine_sound/design.py) · [engine_sound/references.py](../../engine_sound/references.py) · [#40](https://github.com/zexrox/vehicle-forge/issues/40)
 
 ### Map vehicle audio events and native playback
 
@@ -596,7 +596,7 @@ Contributor and local scoped native trials; combined acceptance still open. · [
 
 **In development** · Recorded evidence (no current test results). Recorded state was in development.
 
-Schafter3 and Itali RSX fixed-body fixtures passed the six-vehicle group check on both originals with Vise Forge. Detailed donor checks and generalized discovery remain open. · [ROADMAP.md](../../ROADMAP.md) · [studio/import_rules.py](../../studio/import_rules.py) · [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md) · [docs/MIXED_DONORS.md](../../docs/MIXED_DONORS.md) · [compiler/donor_profiles.py](../../compiler/donor_profiles.py) · [docs/ORIGINAL_RUNNERS.md](../../docs/ORIGINAL_RUNNERS.md) · [`test_donor_comparison`](../../tests/test_import_rules.py) · [`test_hidden_handling_fields_preserve_explicit_mass`](../../studio/test_donor_selection.py) · [`test_fixed_layout_survives_reopen_and_rejects_mismatches`](../../studio/test_donor_selection.py) · [#29](https://github.com/zexrox/vehicle-forge/issues/29) · [#29#issuecomment-7919047234](https://github.com/zexrox/vehicle-forge/issues/29#issuecomment-7919047234) · [#36](https://github.com/zexrox/vehicle-forge/issues/36)
+Layout-aware donor ranking and component catalog groups improve the road-vehicle shortlist. Compiler checks and native qualification remain separate. Special vehicle classes need dedicated evidence. · [ROADMAP.md](../../ROADMAP.md) · [studio/import_rules.py](../../studio/import_rules.py) · [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md) · [docs/MIXED_DONORS.md](../../docs/MIXED_DONORS.md) · [compiler/donor_profiles.py](../../compiler/donor_profiles.py) · [docs/ORIGINAL_RUNNERS.md](../../docs/ORIGINAL_RUNNERS.md) · [research/component_catalog.py](../../research/component_catalog.py) · [docs/ALPHA_GUIDE.md](../../docs/ALPHA_GUIDE.md) · [`test_donor_comparison`](../../tests/test_import_rules.py) · [`test_hidden_handling_fields_preserve_explicit_mass`](../../studio/test_donor_selection.py) · [`test_fixed_layout_survives_reopen_and_rejects_mismatches`](../../studio/test_donor_selection.py) · [#29](https://github.com/zexrox/vehicle-forge/issues/29) · [#29#issuecomment-7919047234](https://github.com/zexrox/vehicle-forge/issues/29#issuecomment-7919047234) · [#36](https://github.com/zexrox/vehicle-forge/issues/36)
 
 ## Runner compatibility
 
@@ -616,7 +616,7 @@ Reference startup, spawn, drive and restart. **Native scope** — Title 1.0.2.1 
 
 **Implemented** · Recorded evidence (no current test results). Recorded state was implemented.
 
-Local selection only. Runtime dependencies are checked without writing to the installation. · [docs/RUNNER_PROFILES.md](../../docs/RUNNER_PROFILES.md) · [`test_new_release_families_require_independent_startup_approval`](../../tests/test_runner_architecture.py) · [`test_raw_build_and_staged_fork_have_different_trust`](../../tests/test_runner_selection.py) · [`test_external_runtime_is_checked_without_writing`](../../tests/test_runner_dependencies.py) · [#7](https://github.com/zexrox/vehicle-forge/issues/7) · [#19](https://github.com/zexrox/vehicle-forge/issues/19)
+Local folder and launcher evidence is separate from fingerprint, runtime and startup verification. Changed installations are rechecked. · [docs/RUNNER_PROFILES.md](../../docs/RUNNER_PROFILES.md) · [`test_known_then_changed_runtime_and_updated_profile`](../../tests/test_runner_discovery.py) · [`test_bin_update_never_uses_verified_backup`](../../tests/test_runner_discovery.py) · [`test_new_release_families_require_independent_startup_approval`](../../tests/test_runner_architecture.py) · [`test_raw_build_and_staged_fork_have_different_trust`](../../tests/test_runner_selection.py) · [`test_external_runtime_is_checked_without_writing`](../../tests/test_runner_dependencies.py) · [#7](https://github.com/zexrox/vehicle-forge/issues/7) · [#19](https://github.com/zexrox/vehicle-forge/issues/19)
 
 ### Complete native gameplay across 0.7.3–0.8.0
 
@@ -626,9 +626,9 @@ Local selection only. Runtime dependencies are checked without writing to the in
 
 ### Native PascalVODKA and LARP City validation
 
-**In development** · Documented evidence. Recorded state was in development.
+**In development** · Recorded evidence (no current test results). Recorded state was in development.
 
-Experimental, no current complete gameplay validation. · [docs/RUNNER_PROFILES.md](../../docs/RUNNER_PROFILES.md)
+Experimental. Local 0.9.10 pair recognized. Newer Pascal layouts use synthetic fixtures. Original automatic preparation and gameplay remain unverified. · [docs/RUNNER_PROFILES.md](../../docs/RUNNER_PROFILES.md) · [vehicle_runtime/runner_identity.py](../../vehicle_runtime/runner_identity.py) · [`test_pascal_launchers_and_unlisted_updates_are_not_trust`](../../tests/test_runner_discovery.py) · [`test_pascal_picker_update_and_diagnostics`](../../studio/test_setup_storage.py)
 
 ### Play installed add-ons across supported launchers and Windows restarts
 
@@ -638,9 +638,9 @@ Earlier adapted VODKA and separate LMB launcher profiles passed linked Play. New
 
 ### Compatible additional title builds and future runner revisions
 
-**In development** · Documented evidence. Recorded state was in development.
+**In development** · Recorded evidence (no current test results). Recorded state was in development.
 
-Current verified title 1.0.2.1 only. · [docs/RUNNER_PROFILES.md](../../docs/RUNNER_PROFILES.md)
+Title 1.0.2.1 only. Darner 2026.12.26.01 reached native registration with six additions. Release verification and transactional updates are checked separately from gameplay. · [docs/RUNNER_PROFILES.md](../../docs/RUNNER_PROFILES.md) · [`test_two_releases_are_detected_without_inheriting_the_title_or_pair`](../../tests/test_runner_capabilities.py) · [`test_darner_origin_by_size_and_published_hash_without_activation`](../../tests/test_runner_release.py) · [`test_darner_native_layer_reused_by_newer_compatible_release`](../../tests/test_runner_update.py) · [`test_rollback_after_reauthorization_or_catalog_failure`](../../tests/test_runner_update.py)
 
 ### Reject mixed files and prepare the six-file player inventory (offline)
 
@@ -664,7 +664,7 @@ An earlier six-file test on the adapted player confirmed spawning, entering, dri
 
 **In development** · Recorded evidence (no current test results). Recorded state was in development.
 
-Both original hosts passed local six-car gameplay. LMB setup worked without lmb.toml. The public source ZIP and automatic player acquisition from the release URL remain to be verified. Existing VISE 0.9.7 profiles retain their separate data requirements. · [docs/RUNNER_CONTRACT.md](../../docs/RUNNER_CONTRACT.md) · [tools/check_runner_readiness.py](../../tools/check_runner_readiness.py) · [vehicle_runtime/player_component.py](../../vehicle_runtime/player_component.py) · [tools/build_player_component.py](../../tools/build_player_component.py) · [vehicle_runtime/source_player.py](../../vehicle_runtime/source_player.py) · [tools/runner_adapter.py](../../tools/runner_adapter.py) · [vehicle_runtime/managed_player.py](../../vehicle_runtime/managed_player.py) · [docs/ORIGINAL_RUNNERS.md](../../docs/ORIGINAL_RUNNERS.md) · [vehicle_runtime/stock_player.py](../../vehicle_runtime/stock_player.py) · [vehicle_runtime/stock_vfs.py](../../vehicle_runtime/stock_vfs.py) · [vehicle_runtime/shared_game.py](../../vehicle_runtime/shared_game.py) · [docs/RESOURCES.md](../../docs/RESOURCES.md) · [vehicle_runtime/layered_startup.py](../../vehicle_runtime/layered_startup.py) · [studio/runner_setup.py](../../studio/runner_setup.py) · [`test_public_stock_never_installs_without_source_consent`](../../tests/test_managed_player.py) · [`test_source_compilation_and_approval_are_independent`](../../tests/test_managed_player.py) · [`test_source_rejects_modified_and_unsafe_input_before_tools`](../../tests/test_managed_player.py) · [`test_evidence_requires_actual_archive_selection_and_matching_owner`](../../tests/test_managed_player.py) · [`test_unavailable_source_cannot_install_tools_or_approve_stock`](../../tests/test_managed_player.py) · [`test_source_build_checks_workspace_before_caching_or_installing`](../../tests/test_managed_player.py) · [`test_interactive_microsoft_setup_uses_compatible_flags`](../../tests/test_managed_player.py) · [`test_developer_build_offers_preparation_but_keeps_abi_zero`](../../studio/test_runner_setup.py) · [`test_precompiled_choice_uses_one_pairing_prompt_and_no_build`](../../studio/test_runner_setup.py) · [`test_precompiled_choice_never_builds_or_mutates_either_original`](../../tests/test_managed_player.py) · [`test_remote_requires_corresponding_source_and_reuses_cache`](../../tests/test_managed_player.py) · [`test_component_damage_or_interrupted_publication_never_activates`](../../tests/test_managed_player.py) · [`test_public_preflight_ignores_the_local_archive_and_authorizations`](../../tests/test_managed_player.py) · [`test_player_moves_without_authorization_or_stale_session`](../../tests/test_managed_player.py) · [`test_source_zip_shows_offline_action_for_original_without_startup_support`](../../studio/test_runner_setup.py) · [`test_original_vfs_separate_consent_and_no_abi_or_source_build`](../../tests/test_managed_player.py) · [`test_original_vfs_rejects_different_scope_and_local_runtime_change`](../../tests/test_managed_player.py) · [`test_original_profile_links_have_no_unguarded_lifetime`](../../tests/test_game_environment.py) · [`test_original_profile_supervisor_removes_links_after_child_exit`](../../tests/test_game_environment.py) · [`test_recover_indexed_stock_requires_unchanged_sources_and_digest`](../../studio/test_game_resources.py) · [`test_picker_zip_verifies_only_startup_data_and_rejects_bad_export`](../../studio/test_game_resources.py) · [`test_isolated_original_profiles_and_no_cross_approval`](../../tests/test_layered_player.py) · [`test_canonical_patch_required_even_when_digest_updated`](../../tests/test_layered_vfs.py) · [`test_replacement_rollback_and_uninstall`](../../tests/test_layered_vfs.py) · [`test_separate_profiles_keep_fixed_pairings_and_offer_escape_from_missing_xml`](../../studio/test_layered_setup.py) · [`test_switch_restores_xml_gate_and_keeps_all_stock_checks`](../../studio/test_layered_setup.py) · [#7](https://github.com/zexrox/vehicle-forge/issues/7) · [#19](https://github.com/zexrox/vehicle-forge/issues/19) · [#38](https://github.com/zexrox/vehicle-forge/issues/38)
+Direct catalogues and managed archives coexist. Studio inspects host structure, origin and Direct3D dependencies. Experimental families and untested updates require further gameplay checks. · [docs/RUNNER_CONTRACT.md](../../docs/RUNNER_CONTRACT.md) · [tools/check_runner_readiness.py](../../tools/check_runner_readiness.py) · [vehicle_runtime/player_component.py](../../vehicle_runtime/player_component.py) · [tools/build_player_component.py](../../tools/build_player_component.py) · [vehicle_runtime/source_player.py](../../vehicle_runtime/source_player.py) · [tools/runner_adapter.py](../../tools/runner_adapter.py) · [vehicle_runtime/managed_player.py](../../vehicle_runtime/managed_player.py) · [docs/ORIGINAL_RUNNERS.md](../../docs/ORIGINAL_RUNNERS.md) · [vehicle_runtime/stock_player.py](../../vehicle_runtime/stock_player.py) · [vehicle_runtime/stock_vfs.py](../../vehicle_runtime/stock_vfs.py) · [vehicle_runtime/shared_game.py](../../vehicle_runtime/shared_game.py) · [docs/RESOURCES.md](../../docs/RESOURCES.md) · [vehicle_runtime/layered_startup.py](../../vehicle_runtime/layered_startup.py) · [studio/runner_setup.py](../../studio/runner_setup.py) · [vehicle_runtime/stock-runtime.json](../../vehicle_runtime/stock-runtime.json) · [docs/RUNNER_PROFILES.md](../../docs/RUNNER_PROFILES.md) · [vehicle_runtime/catalogue.py](../../vehicle_runtime/catalogue.py) · [README.md](../../README.md) · [`test_public_stock_never_installs_without_source_consent`](../../tests/test_managed_player.py) · [`test_source_compilation_and_approval_are_independent`](../../tests/test_managed_player.py) · [`test_source_rejects_modified_and_unsafe_input_before_tools`](../../tests/test_managed_player.py) · [`test_evidence_requires_actual_archive_selection_and_matching_owner`](../../tests/test_managed_player.py) · [`test_unavailable_source_cannot_install_tools_or_approve_stock`](../../tests/test_managed_player.py) · [`test_source_build_checks_workspace_before_caching_or_installing`](../../tests/test_managed_player.py) · [`test_interactive_microsoft_setup_uses_compatible_flags`](../../tests/test_managed_player.py) · [`test_developer_build_offers_preparation_but_keeps_abi_zero`](../../studio/test_runner_setup.py) · [`test_precompiled_choice_uses_one_pairing_prompt_and_no_build`](../../studio/test_runner_setup.py) · [`test_precompiled_choice_never_builds_or_mutates_either_original`](../../tests/test_managed_player.py) · [`test_remote_requires_corresponding_source_and_reuses_cache`](../../tests/test_managed_player.py) · [`test_component_damage_or_interrupted_publication_never_activates`](../../tests/test_managed_player.py) · [`test_public_preflight_ignores_the_local_archive_and_authorizations`](../../tests/test_managed_player.py) · [`test_player_moves_without_authorization_or_stale_session`](../../tests/test_managed_player.py) · [`test_source_zip_shows_offline_action_for_original_without_startup_support`](../../studio/test_runner_setup.py) · [`test_original_vfs_separate_consent_and_no_abi_or_source_build`](../../tests/test_managed_player.py) · [`test_original_vfs_rejects_different_scope_and_local_runtime_change`](../../tests/test_managed_player.py) · [`test_original_profile_links_have_no_unguarded_lifetime`](../../tests/test_game_environment.py) · [`test_original_profile_supervisor_removes_links_after_child_exit`](../../tests/test_game_environment.py) · [`test_recover_indexed_stock_requires_unchanged_sources_and_digest`](../../studio/test_game_resources.py) · [`test_picker_zip_verifies_only_startup_data_and_rejects_bad_export`](../../studio/test_game_resources.py) · [`test_isolated_original_profiles_and_no_cross_approval`](../../tests/test_layered_player.py) · [`test_canonical_patch_required_even_when_digest_updated`](../../tests/test_layered_vfs.py) · [`test_replacement_rollback_and_uninstall`](../../tests/test_layered_vfs.py) · [`test_separate_profiles_keep_fixed_pairings_and_offer_escape_from_missing_xml`](../../studio/test_layered_setup.py) · [`test_switch_restores_xml_gate_and_keeps_all_stock_checks`](../../studio/test_layered_setup.py) · [`test_original_inventory_ignores_only_unstaged_files_and_never_uses_abi1`](../../tests/test_layered_player.py) · [`test_missing_original_file_can_retry_without_offline_or_legacy_loop`](../../studio/test_runner_setup.py) · [`test_incomplete_appdata_bin_fails_closed_before_setup_and_allows_repair`](../../tests/test_layered_player.py) · [#7](https://github.com/zexrox/vehicle-forge/issues/7) · [#19](https://github.com/zexrox/vehicle-forge/issues/19) · [#38](https://github.com/zexrox/vehicle-forge/issues/38)
 
 ## Studio functionality and usability
 
@@ -672,13 +672,13 @@ Both original hosts passed local six-car gameplay. LMB setup worked without lmb.
 
 **Automated test validated** · Recorded evidence (no current test results). Recorded state was automated test validated.
 
-Source preview tests cover UVs and resource invalidation. Fitted views retain editor node keys and use progressive mesh reduction and wheel selection. Native-only sections can differ. · [docs/WORKSPACE.md](../../docs/WORKSPACE.md) · [docs/INTEGRATION.md](../../docs/INTEGRATION.md) · [`test_normalized_interleaved_secondary_uv_and_transform`](../../studio/test_preview_renderer.py) · [`test_invalidate_only_affected_texture_variants`](../../studio/test_preview_renderer.py) · [`test_fitted_tiers_keep_disconnected_trim_and_node_keys`](../../studio/test_preview_renderer.py) · [`test_fitted_wheel_uses_original_selector_after_guide_filter`](../../studio/test_preview_renderer.py)
+Three selection styles share GPU geometry. Orbit, zoom, focus loss and sun gestures cancel picks. The linear-light viewport compares original and edited materials in selectable environments with a separate lamp simulator. · [docs/WORKSPACE.md](../../docs/WORKSPACE.md) · [docs/INTEGRATION.md](../../docs/INTEGRATION.md) · [studio/preview_world.py](../../studio/preview_world.py) · [studio/selection_overlay.py](../../studio/selection_overlay.py) · [docs/MATERIAL_PREVIEW.md](../../docs/MATERIAL_PREVIEW.md) · [`test_normalized_interleaved_secondary_uv_and_transform`](../../studio/test_preview_renderer.py) · [`test_invalidate_only_affected_texture_variants`](../../studio/test_preview_renderer.py) · [`test_fitted_tiers_keep_disconnected_trim_and_node_keys`](../../studio/test_preview_renderer.py) · [`test_fitted_wheel_uses_original_selector_after_guide_filter`](../../studio/test_preview_renderer.py) · [`test_returning_drag_wheel_and_lost_motion`](../../studio/test_navigation.py) · [`test_lighting_surface_picks_are_deferred`](../../studio/test_navigation.py) · [`test_global_preference_survives_reload_and_invalid_value_defaults`](../../studio/test_selection_style.py) · [`test_projection_temperature_wetness_and_animation`](../../studio/test_lighting_gl.py)
 
 ### Workspace/library persistence, relocation and recovery (offline)
 
 **Automated test validated** · Recorded evidence (no current test results). Recorded state was automated test validated.
 
-Migration, cancellation and nested relocation coverage. · [docs/WORKSPACE.md](../../docs/WORKSPACE.md) · [`test_nested_move_manual_relocation_and_reopen`](../../tests/test_workspace_storage.py) · [`test_failure_retains_source`](../../tests/test_workspace_storage.py)
+Move, keep, reopen, explicit previous-copy review, path rebasing, safe empty-folder removal and disconnected-drive protection. · [docs/WORKSPACE.md](../../docs/WORKSPACE.md) · [`test_reported_layout_empty_trees_metadata_and_restart`](../../tests/test_workspace_cleanup.py) · [`test_repair_after_old_migration_does_not_require_moving_again`](../../tests/test_workspace_cleanup.py) · [`test_import_build_install_then_move_and_reuse`](../../tests/test_workspace_cleanup.py) · [`test_nested_move_manual_relocation_and_reopen`](../../tests/test_workspace_storage.py) · [`test_failure_retains_source`](../../tests/test_workspace_storage.py)
 
 ### Check the selected folder and activate a compatible saved profile (offline)
 
@@ -696,7 +696,7 @@ Prerequisite and duplicate-launch checks; matching launcher storage is reused, e
 
 **Automated test validated** · Recorded evidence (no current test results). Recorded state was automated test validated.
 
-Studio editor/library and lighting regression. · [docs/WORKSPACE.md](../../docs/WORKSPACE.md) · [`test_editor_and_library`](../../studio/test_studio_workflows.py) · [`test_move_mirror_history_and_seat_restore`](../../studio/test_emitter_panel.py)
+Shared surface assignments, material copies, palette selection, maps, restore and saved edits. Studio reads the shader used by a verified build for each tier. · [docs/WORKSPACE.md](../../docs/WORKSPACE.md) · [studio/material_editor.py](../../studio/material_editor.py) · [docs/NATIVE_MATERIALS.md](../../docs/NATIVE_MATERIALS.md) · [`test_editor_and_library`](../../studio/test_studio_workflows.py) · [`test_move_mirror_history_and_seat_restore`](../../studio/test_emitter_panel.py) · [`test_compiled_report_uses_actual_lod_binding_and_build_receipt`](../../studio/test_material_editor.py) · [`test_texture_replacement_channel_inspection_uv_removal_restore`](../../studio/test_material_editor.py)
 
 ### Advanced interior/collision editor and richer import formats (offline)
 
@@ -772,8 +772,8 @@ Studio offers reviewed recovery of an intact previous package after interruption
 
 The source ZIP permits two approved project binaries with exact SHA-256 pins, corresponding sources, build instructions and notices. Vise Forge is a separate download. · [tools/check_bundle.py](../../tools/check_bundle.py) · [tools/encoder_release.py](../../tools/encoder_release.py) · [tests/test_source_encoder.py](../../tests/test_source_encoder.py) · [docs/RELEASE.md](../../docs/RELEASE.md) · [docs/DISTRIBUTION.md](../../docs/DISTRIBUTION.md)
 
-### Public availability of the guided source preview (offline)
+### Distribution and end-user update availability (offline)
 
 **In development** · Documented evidence. Recorded state was in development.
 
-Public availability requires the matching Vise Forge release, verified acquisition with an empty cache and the Vehicle Forge main source update. There is no separate Vehicle Forge installer. · [docs/RELEASE.md](../../docs/RELEASE.md) · [docs/DISTRIBUTION.md](../../docs/DISTRIBUTION.md)
+The source preview is public. The Windows alpha has signed file and update manifests. Public download, production updater and new runtime checks follow the corresponding releases. · [docs/RELEASE.md](../../docs/RELEASE.md) · [docs/DISTRIBUTION.md](../../docs/DISTRIBUTION.md) · [vehicle_runtime/app_release.py](../../vehicle_runtime/app_release.py) · [docs/STUDIO_UPDATES.md](../../docs/STUDIO_UPDATES.md)

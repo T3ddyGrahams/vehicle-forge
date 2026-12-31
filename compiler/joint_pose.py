@@ -72,9 +72,11 @@ def rotate_leaf(fragment,bones,name,rotation):
     bone,=(b for b in bones if b["name"]==name)
     i=bone["index"]
     if bone["parent"] is None or any(b["parent"]==i for b in bones):raise ValueError("Unsupported animated joint hierarchy")
-    parent=np.asarray(bones[bone["parent"]]["bind_matrix"]).reshape(4,4)
     def matrix(at):
         m=np.eye(4);m[:,:3]=np.array([struct.unpack_from("<3f",v,at+16*j) for j in range(4)]);return m
+    # The column or seat rail may have already been translated with its
+    # children. Reconstruct the parent from the current inverse bind.
+    parent=np.linalg.inv(matrix(inverse+64*bone["parent"]))
     old=matrix(local+64*i);oldbind=old@parent
     q=struct.unpack_from("<4f",v,descriptors+80*i)
     if not np.allclose(np.asarray(affine({"rotation":q}))[:3,:3].T,old[:3,:3],atol=3e-5):

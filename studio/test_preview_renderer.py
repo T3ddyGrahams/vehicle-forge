@@ -13,6 +13,54 @@ from viewport import scene
 
 
 class PreviewTests(unittest.TestCase):
+    def test_reflection_and_ink_bindings_are_material_local(self):
+        from types import SimpleNamespace
+        from preview_renderer import STRIDE, appearance, paint_response
+        from material_edits import apply
+        from automotive import plan
+        doc = dict(materials=[dict(name="body paint", extras=dict(liveries=[
+            dict(index=0,texCoord=1,name="print")]))], textures=[dict(source=0)], images=[{}])
+        edit = dict(paintFinish="metallic",reflectionFactor=.47,fresnelFactor=.6,
+                    clearcoatRoughnessFactor=.23,clearcoatFactor=.75)
+        applied = apply(doc,dict(material_edits={"0":edit}),preview=True)
+        row, = plan(applied)
+        self.assertEqual(paint_response(row,applied["materials"][0]),(.47,.6,1.,.23))
+        self.assertEqual(appearance(row,edit)[-1],.75)
+        view = SimpleNamespace(doc=applied, blob=b"",rows=[row], warn=self.fail)
+        stream = np.zeros((2,STRIDE),"f")
+        with patch("preview_renderer.coords",return_value=np.array([[.2,.3],[.4,.5]])):
+            refs = Preview.fill(None,view,stream,{},np.eye(3),0)
+        self.assertEqual(refs[0]["texCoord"],1)
+        self.assertEqual(refs[5],dict(index=0,texCoord=1))
+        np.testing.assert_allclose(stream[:,10:12],stream[:,24:26])
+        self.assertEqual(paint_response({"role":"rubber"},{}),(1.,1.,0.,.16))
+
+    def test_budget_counts_active_prints_and_shared_inputs_once(self):
+        from types import SimpleNamespace
+        from preview_renderer import texture_limit
+        from source_livery import PrintImage
+        view = SimpleNamespace(doc=dict(images=[{} for _ in range(25)],
+                                         textures=[dict(source=i) for i in range(25)]))
+        view.doc["images"][5] = PrintImage(0, {"index":8}, None, [1]*4)
+        def draws(ids):
+            return [(None, i, None, None, [{"index":i}], None) for i in ids]
+        self.assertEqual(texture_limit(view, draws([0,5]*30), 4096), 4096)
+        bound = texture_limit(view, draws(range(6)), 4096)
+        self.assertLess(bound, 4096)
+        self.assertLessEqual(bound**2 * 6 * 6, 512<<20)
+
+    def test_partial_steering_correction_only_rotates_grip_tangents(self):
+        from types import SimpleNamespace
+        from preview_renderer import STRIDE
+        view=SimpleNamespace(doc={"materials":[{"normalTexture":{"index":0}}]},
+                             blob=b"",rows=[{}],warn=self.fail)
+        stream=np.zeros((2,STRIDE),"f")
+        linear=np.array([[0.,-1.,0.],[1.,0.,0.],[0.,0.,1.]])
+        with patch("preview_renderer.coords",return_value=np.zeros((2,2))), \
+                patch("preview_renderer.attribute",return_value=np.array([[1.,0.,0.,-1.]]*2)):
+            Preview.fill(None,view,stream,{"TANGENT":3},np.eye(3),0,([1],linear))
+        np.testing.assert_array_equal(stream[:,18:22],[[1.,0.,0.,-1.],[0.,1.,0.,-1.]])
+
     def test_normalized_interleaved_secondary_uv_and_transform(self):
         blob = bytes([0,255,42,42,255,0,42,42])
         doc = {"accessors":[dict(bufferView=0, type="VEC2", componentType=5121,
@@ -75,10 +123,14 @@ class PreviewTests(unittest.TestCase):
         doc=dict(meshes=[dict(primitives=[prim,prim],_source_primitives=[1,3])],
                  accessors=[dict(count=3,bufferView=0,type="VEC3",componentType=5126)],
                  bufferViews=[dict(buffer=0,byteLength=points.nbytes)])
-        ref=dict(wheel_mounts=[dict(bone="wheel_rr",centre=[0,0,0])])
+        corners=("lf","rf","lr","rr")
+        ref=dict(wheel_mounts=[dict(bone="wheel_"+c,centre=[0,0,0]) for c in corners],
+                 drawable=dict(skeleton=[dict(name=part+c) for c in corners for part in ("wheel_","hub_")]))
+        assembly=WheelPlan(("rims","tyres"),{(5,3):"wheel"},
+                           diagnostics={"rr":{"primitives":[{"node":5,"primitive":3}]}})
         with patch("viewport.reference_data.reference",return_value=(None,ref)), \
              patch("viewport.scene_instances",return_value=[(0,IDENTITY,"rr",5)]), \
-             patch("wheel_assembly.plan",return_value=WheelPlan(("rims",),{(5,3):"wheel"})):
+             patch("wheel_assembly.plan",return_value=assembly):
             keys=[]
             parts,_=scene(doc,points.tobytes(),{"wheel_source":"imported"},3,keys=keys)
             self.assertEqual(keys,[(5,1)])  # compact editor index, original wheel ID 3

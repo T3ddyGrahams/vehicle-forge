@@ -53,6 +53,12 @@ def read_glb(path):
     return doc, memoryview(blob)[at + 8:at + 8 + declared]
 
 
+class GeometryDocument(dict):
+    """Private transient analysis stays out of project, copy and export data."""
+    def __getstate__(self):
+        return {}
+
+
 def read_geometry_source(path):
     doc, data = _read_source(path)
     if len(doc.get("nodes", [])) > 100000 or len(doc.get("accessors", [])) > 200000:
@@ -88,7 +94,15 @@ def read_geometry_source(path):
         if not any(m["primitives"] for m in doc["meshes"]):
             raise ValueError("No vehicle surfaces found. Export a triangle mesh.")
         doc["_skipped_guides"] = skipped
-    return doc, data
+    from gta5_surface import local_surface_swatches, window_trim_swatches
+    result = GeometryDocument(doc)
+    from wheel_instancing import materialize
+    data = materialize(result,data)
+    result._trim_swatches = window_trim_swatches(result,data)
+    result._surface_swatches = local_surface_swatches(result,data)
+    from source_livery import decal_masks
+    result._decal_masks = decal_masks(result, data)
+    return result, data
 
 
 def validate_links(doc):

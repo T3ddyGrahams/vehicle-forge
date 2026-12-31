@@ -104,6 +104,15 @@ a new identifier. Neither input mode installs a replacement over a stock model.
    components from the add-on's fixed and weighted selections. Stock profiles and
    older packages retain their original selection.
 
+   The wheel mount table is independent of visible components. Compiling a
+   complete rim and tyre replacement retains the original per-corner dimensions
+   under the add-on identity, including brake width and radius. This prevents
+   oversized fallback brakes. Each retained brake uses the same measured rim
+   and tyre clearance across all detail levels. Existing packages that replace
+   all four component families gain the missing dimensions on the next startup
+   preparation. For an older rim and tyre package retaining a donor disc or
+   caliper, use **Compile & Install** to replace its baked legacy scale.
+
    The current donor selects each component type across all four corners. A missing
    caliper therefore keeps the native calipers on all four wheels and excludes any
    partial imported set. Other complete component types remain eligible. A fused
@@ -142,10 +151,16 @@ The compiled bindings and startup selections require separate gameplay confirmat
 - Diffuse, specular and bump images use the top mip. UV sets 0 and 1 are retained.
   Opaque GTA V surfaces use the source's linear specular texture, intensity mask
   and compatible normal map on the high and medium detail shaders. The compiler
-  prefers authored Fresnel and can approximate it from reflection power. The base
-  template has only diffuse inputs. Reimport older conversions to recover maps that
-  were never embedded. Recompiling can reuse an unambiguous texture already embedded
-  in that same model or use the available source scalars.
+  keeps authored Fresnel separate from the environment multiplier. Compatible base
+  templates receive both sets of surface inputs. A distant shader may have no
+  independent Fresnel control. Recompiling can reuse an unambiguous texture already
+  embedded in that same model or use the available source scalars.
+  To recover missing textures, use **File → Refresh GTA V textures as a copy**
+  with the original archive (including a supported 7z archive) or extracted folder
+  and the matching dictionaries. Studio checks the fragment hashes, edition,
+  palette and slot layout before transferring edits into a new project. Indexed
+  texture edits need a unique match by content. The original project stays in place.
+  This copy keeps the model ID, so installing it updates the same vehicle.
   Paint, glass and lamp shaders are approximated with glTF materials and the
   existing SDK classifiers. Missing shared textures, tint channels, decals and
   complex shaders can change appearance. Check lighting manually.

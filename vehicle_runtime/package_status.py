@@ -37,9 +37,11 @@ def process_stamp(pid):
 def record_launch(base, pid, index):
     stamp = process_stamp(pid)
     if stamp:
-        save(base/"studio-active.json", dict(pid=pid, stamp=stamp, models=index["models"],
-                                              revisions=index.get("revisions", {}),
-                                              handling=list(index.get("handling", {}))))
+        data = dict(pid=pid, stamp=stamp, models=index["models"], revisions=index.get("revisions", {}),
+                    handling=list(index.get("handling", {})))
+        if "native" in index:
+            data.update(native=index["native"], startedNs=index["startedNs"])
+        save(base/"studio-active.json", data)
 
 
 def compare(rows, staged, active):
@@ -84,6 +86,19 @@ def snapshot(base, rows):
         try:
             from .stock_player import LEGACY_LAYERED_SCOPE
             cfg = load(base/"multi-host.json")
+            if cfg.get("nativeMod") is True:
+                from .mod_service import staged as installed_mod
+                staged = installed_mod(base)
+                states = compare(rows, staged, active)
+                current = {row["modelId"]: revision(row) for row in rows}
+                if staged != current:
+                    return states, "Close the runner and prepare the updated mod."
+                if active and active != staged:
+                    return states, "Restart the game to use the updated mod."
+                from .runner_adapters import direct_title
+                if direct_title(load(base/"runner.json").get("runner")):
+                    return states, "Installed in the private player. Use Launch Game in Studio."
+                return states, "Installed in the runner’s mods folder. Use Play with mods enabled."
             blocked_profile = cfg.get("transport") == LEGACY_LAYERED_SCOPE
             root = Path(cfg["root"]).resolve()
             provider = (root/cfg["provider"]).resolve()

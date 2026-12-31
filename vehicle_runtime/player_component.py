@@ -75,23 +75,28 @@ def package_names(target):
     return [n for n in source.runtime_names(target) if not n.startswith("D3D12/")]
 
 
-def _graphics(stock, result, spec, progress, stop):
+def _graphics(stock, result, spec, progress, stop, *, relative="D3D12"):
     """Reuse the exact DLL *and* both license files, even across runner versions."""
     files = spec["agilityFiles"]
     if not files:
         return
-    folder = result / "D3D12"
-    candidates = [stock.parent / "D3D12"]
+    folder = result / relative
+    if not folder.is_relative_to(result) or ".." in folder.parts:
+        raise ValueError("Invalid managed Direct3D path.")
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    candidates = [stock.parent / relative]
     candidates += [source._cache(t) / "D3D12" for t in source.RECIPES]
     for candidate in candidates:
         source._cancel(stop)
         if candidate.is_dir() and all(player.exact(candidate / name, sha) for name, sha in files.items()):
             progress("Reusing verified Direct3D files…")
-            folder.mkdir()
+            folder.mkdir(exist_ok=True)
             for name in files:
+                if (folder / name).exists():
+                    raise ValueError("Graphics file overlaps an existing player dependency.")
                 shutil.copyfile(candidate / name, folder / name)
             return
-    source._obtain("D3D12-1.620.2.nupkg", source.AGILITY,
+    source._obtain(source.AGILITY_PACKAGE, source.AGILITY,
                    lambda z: source._agility(z, folder, spec), progress, stop)
 
 

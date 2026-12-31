@@ -14,20 +14,27 @@ NORMAL = {"84c69350", "58b6e707"}
 AUX = {"7485dafb", "cc155f4b"}
 # Rigid vehicle part and secondary masks. The two stock Base wheel
 # assemblies agree on both words for all 352 part-239 samples each.
-# Part 65 is the existing automotive.relative_parts gloss-black selector.
+# Verified 1.0.2.1 rigid body layout. The previous 0x41 part suppressed
+# dry reflections even with both sampler pairs wired. 0xe0 occurs on six
+# stock body drawables and restored detail in a one-byte comparison.
+# Only classified opaque black layers use it. Keep the source response,
+# respray selectors and dedicated rim stream independent.
 MASKS = {
+    # Channel 1 alpha selects the main body (entry zero in each verified
+    # vehicle colour table). The secondary mask is independent of part ID.
+    "primary": (bytes.fromhex("ffffff00"), bytes.fromhex("ff80ff3f")),
     "rim": (bytes.fromhex("4b0000ef"), bytes.fromhex("9880803f")),
-    "gloss": (bytes.fromhex("ed000041"), bytes.fromhex("4080ff3f")),
+    "gloss": (bytes.fromhex("ed0000e0"), bytes.fromhex("4080ff3f")),
 }
 
 
 def classify_finishes(appearance, root):
-    """Only opt in for a proven black substrate with authored surface response.
+    """A recovered constant and an equivalent image use the same material.
 
-    Keep albedo detail, authored zero reflectance, matte geometry, cut-outs,
-    body paint, lighting, glass, user edits and unrelated glTF inputs separate.
-    Never classify an unresolved albedo as black.
+    Accept source swatches and measured, neutral part matches only. Missing
+    data alone, glass-edge estimates, manual edits and plain glTF are not evidence.
     """
+    from gta5_surface import diffuse_constant
     from PIL import Image
 
     @lru_cache(maxsize=None)
@@ -36,18 +43,76 @@ def classify_finishes(appearance, root):
         with Image.open(root/appearance["images"][image]["path"]) as im:
             return im.convert("RGBA").getextrema()
 
+    @lru_cache(maxsize=None)
+    def black_substrate(index):
+        # A BC colour endpoint can survive in a single corner block of an
+        # otherwise constant map. Do not rewrite any pixels, even in this
+        # block. Only choose the layout, and only if the final mip is black.
+        if ranges(index)[3] != (255, 255):
+            return False
+        image = appearance["textures"][index]["source"]
+        with Image.open(root/appearance["images"][image]["path"]) as im:
+            w, h = im.size
+            if min(w, h) <= 4 or w % 4 or h % 4:
+                return False
+            rgb = im.convert("RGB")
+            box = rgb.getbbox()
+            if not box:
+                return True
+            x, y, right, bottom = box
+            if not ((right <= 4 or x >= w - 4) and (bottom <= 4 or y >= h - 4)):
+                return False
+            # Reject sparse marks on small textures too. The full-colour
+            # upper bound must round to zero for every channel of a box mip.
+            return 2 * 16 * max(v for _, v in ranges(index)[:3]) < w * h
+
     for m, row in zip(appearance["materials"], appearance["automotive"], strict=True):
         s = m.get("_gtaSurface", {})
         pbr = m.get("pbrMetallicRoughness", {})
         diffuse = pbr.get("baseColorTexture")
-        if (row["shader"] != "412da645" or not diffuse or m.get("alphaMode","OPAQUE") != "OPAQUE"
+        if (row["shader"] != "412da645" or m.get("alphaMode","OPAQUE") != "OPAQUE"
                 or s.get("reflection", 0) <= 0 or s.get("intensity", 1) == 0
-                or s.get("fresnel", 1) == 0 or m.get("emissiveTexture") or m.get("extensions")
-                or pbr.get("metallicRoughnessTexture") or row.get("sourcePaint")
+                or s.get("authoredIntensity") or "fresnel" in s or m.get("_editedSurface")
+                or m.get("emissiveTexture") or m.get("extensions")
+                or pbr.get("metallicRoughnessTexture")
                 or "explicit role override" in row["notes"]):
             continue
-        if ranges(diffuse["index"]) != ((0,0), (0,0), (0,0), (255,255)):
+        # Opaque door/bonnet returns can carry the palette colour even
+        # though they do not use the exterior paint shader. A neutral source
+        # swatch in the linear segment of sRGB can also be measured on the
+        # same part. Retain its exact value. Never change colour or exposure.
+        extra = m.get("extras")
+        value = pbr.get("baseColorFactor")
+        dark_solid = (not diffuse and isinstance(extra, dict) and value is not None
+                      and len(value) == 4 and value[3] == 1
+                      and 0 <= value[0] == value[1] == value[2] <= .0031308
+                      and s.get("missingSpecular") and "map" not in s
+                      and (m.get("_surfaceApproximation") and extra.get("sourceShader","").startswith("vehicle_mesh")
+                           or row.get("sourcePaint") and extra.get("sourceShader","").startswith("vehicle_shuts")))
+        if row.get("sourcePaint") and not dark_solid:
             continue
+        edge_block = False
+        if diffuse:
+            if ranges(diffuse["index"]) != ((0,0), (0,0), (0,0), (255,255)):
+                extra = m.get("extras")
+                if (not s.get("missingSpecular") or not isinstance(extra, dict)
+                        or not extra.get("sourceShader", "").startswith("vehicle_mesh")
+                        or row["role"] in ("rubber", "interior")
+                        or not black_substrate(diffuse["index"])):
+                    continue
+                edge_block = True
+        else:
+            extra = m.get("extras")
+            if not isinstance(extra, dict) or not extra.get("sourceShader", "").startswith("vehicle_"):
+                continue
+            binding = extra.get("samplerBindings", {}).get("diffusesampler", {})
+            colour = diffuse_constant(m)
+            if (binding.get("status") != "missing" or "texture" in binding
+                    or not (dark_solid or (colour == [0., 0., 0., 1.] and value == colour))
+                    or m.get("_trimApproximation") or m.get("_editedSurface")
+                    or row["role"] in ("rubber", "interior")
+                    or extra["sourceShader"].startswith(("vehicle_tire", "vehicle_interior", "vehicle_paint"))):
+                continue
         if "map" in s:
             # A zero response in the source must survive. Do not discard
             # unusual/specifically weighted dot products on this permutation.
@@ -59,9 +124,15 @@ def classify_finishes(appearance, root):
             continue
         if s.get("bumpiness", 1) != 1 or m.get("normalTexture",{}).get("scale", 1) != 1:
             continue
+        if dark_solid:
+            row["notes"].append("Reflective neutral trim. Preserve the source swatch on both native layers.")
+        elif not diffuse:
+            row["notes"].append("Explicit opaque black source swatch. Retain the same native layers as a resolved black image.")
+        if edge_block:
+            row["notes"].append("One corner block differs from black. Preserve the full opaque image on both layers.")
         row["shader"] = "4aa38282"
         row["surfaceProfile"] = "nativeTwoLayer"
-        row["notes"].append("Reflective black substrate. Use the rigid rim mask on rim primitives only.")
+        row["notes"].append("Reflective dark substrate. Use the rigid rim mask on rim primitives only.")
         if "map" not in s:
             row["notes"].append("Missing specular image. Only the source scalar response is available.")
 

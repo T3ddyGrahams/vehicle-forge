@@ -11,13 +11,16 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFram
     QHBoxLayout, QInputDialog, QLabel, QMessageBox, QProgressBar, QPushButton,
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
+import design
 import game_resources
 import reference_data
 import workspace_paths
 from project import load
-from resource_dialog import EXPORT_REQUIRED, Work
-from runner_status import format_status, needs_player_setup, player_runtime_blocked, setup_blocker
-from vehicle_runtime import library, runners
+from resource_dialog import EXPORT_REQUIRED, Work, fit_setup
+import runner_space
+from runner_confirm import PathLabel, RunnerInstall, distinguish, profile_caption
+from runner_status import format_status, needs_player_setup, player_runtime_blocked, setup_blocker, origin_status
+from vehicle_runtime import library, runners, runner_adapters as adapters
 from vehicle_runtime.stock_player import FORGE_NAME
 from vehicle_runtime.platform_support import open_path, require_windows_runner
 from vehicle_runtime.local_pairing import approval, RUNNER_PROFILES
@@ -33,7 +36,7 @@ PREPARATION_TASKS = {
     "components": "VISE files",
     "host": "Runner startup support",
     "pair": "Integration and runtime verification",
-    "environment": "Private game environment",
+    "environment": "Game connection",
 }
 ERRORS = (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.CalledProcessError)
 
@@ -59,42 +62,30 @@ def resources(home, *, layered=False):
 
 def game_location(row, previous=""):
     """Suggest only a matching launcher reference. A hint never grants read access."""
-    from vehicle_runtime.launcher_link import stock_path, config_path, original
+    from vehicle_runtime.launcher_link import stock_path, config_path, original, portable_config
     from vehicle_runtime.library import ordinary_path
     try:
+        from vehicle_runtime.runner_storage import game_folder, lmb_profile
         if previous and Path(previous).is_absolute() and Path(previous).is_dir():
-            return Path(previous)
+            return game_folder(previous)
         if not row or not row.get("profile_id"):
             return None
         exe=Path(row["path"])
         stock=stock_path(exe) or exe
+        if adapters.is_darner(row["profile_id"]):
+            from vehicle_runtime.darner import paths
+            title = paths(stock)["game"]
+            return title.parent if title else None
         if row["profile_id"].startswith("lmb-"):
-            import tomllib
-            config=stock.parent.parent/"lmb.toml"
-            if config.is_file():
-                ordinary_path(config)
-                game=Path(tomllib.loads(config.read_text(encoding="utf-8-sig"))["meta"]["game_dir"])
-            else:
-                hint=config.with_name("game-dir.txt")
-                ordinary_path(hint)
-                if hint.stat().st_size > 8192:
-                    return None
-                game=Path(hint.read_text(encoding="utf-8-sig").strip())
+            return lmb_profile(stock)[2]
         else:
-            local=stock.parent/"launcher-config.json"
-            config=local if local.is_file() else config_path(exe)
+            config=portable_config(stock) or config_path(exe)
             ordinary_path(config)
             paths=load(config)["paths"]
             target=Path(paths["larpExe"])
             if not target.is_absolute() or original(target).resolve(strict=True)!=stock.resolve(strict=True):
                 return None
-            game=Path(paths["gameDir"])
-        if not game.is_absolute():
-            return None
-        if game.suffix.lower()==".exe" and game.is_file():
-            game=game.parent
-        if game.is_dir():
-            return game
+            return game_folder(paths.get("gameDir"))
     except ERRORS:
         pass
     return None
@@ -138,7 +129,7 @@ def task_for(info, bound):
         return "runtime"
     if info["dependency_status"] == "unavailable":
         return "check"
-    if not bound:
+    if not bound or info.get("native_game_error"):
         return "bind"
     return "check" if info["error"] else "ready"
 
@@ -147,24 +138,13 @@ def check_build_tools(parent, *, needs_inputs=True, encoder_only=False):
     from system_page import offer_compiler
     return offer_compiler(parent)
 
-class PathLabel(QLabel):
-    def __init__(self, value):
-        super().__init__()
-        self.setTextFormat(Qt.PlainText)
-        self.setToolTip(str(value))
-        self.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.setText(self.fontMetrics().elidedText(self.toolTip(),Qt.ElideMiddle,self.width()))
-
-
 class RunnerSetup(QDialog):
     preparation_progress = Signal(str)
     def __init__(self, studio, home, *, automatic=False):
         require_windows_runner()
         super().__init__(studio)
         self.studio, self.home = studio, home
+        self._native_pending = None
         self.automatic = automatic
         self.auto_pending = False
         try:
@@ -176,14 +156,17 @@ class RunnerSetup(QDialog):
         self.worker = None
         self.setWindowTitle("Runner setup")
         self.setStyleSheet("""
-            QFrame#summary {border:0}
-            QPushButton#more {background:transparent;text-align:left;border:0;color:#a8bec8;padding-left:0}
-            QPushButton#more:hover {color:#81e7cd}
-            QLabel#hint {color:#ffc480}
-        """)
+            QFrame#summary {background:%(input)s; border:1px solid %(line)s; border-radius:4px}
+            QPushButton#more {text-align:left; background:transparent; color:%(muted)s; border-color:transparent}
+            QPushButton#more:hover {background:%(hover)s; color:%(ink)s}
+            QPushButton#more:focus {border-color:%(accent)s}
+            QLabel#hint {color:%(issue)s}
+        """ % design.COLORS)
+        compact = studio.screen().availableGeometry().height() < 520
+        gap = design.XS if compact else design.S
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(24,16,24,16)
-        outer.setSpacing(12)
+        outer.setContentsMargins(design.L, design.M, design.L, design.M)
+        outer.setSpacing(design.S)
         bar = QHBoxLayout()
         bar.setSpacing(5)
         outer.addLayout(bar)
@@ -201,13 +184,23 @@ class RunnerSetup(QDialog):
         body = QWidget()
         self.scroll.setWidget(body)
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(0,0,10,0)
-        layout.setSpacing(8)
+        layout.setContentsMargins(0, 0, design.S, 0)
+        layout.setSpacing(gap)
+        title = QHBoxLayout()
+        title.setSpacing(design.S)
+        self.page_icon = QLabel()
+        title.addWidget(self.page_icon)
         self.heading = QLabel()
         self.heading.setObjectName("hero")
-        layout.addWidget(self.heading)
+        title.addWidget(self.heading, 1)
+        layout.addLayout(title)
         self.hint = text("")
+        self.hint.setObjectName("setupHint")
         layout.addWidget(self.hint)
+        self.vc_repair = QPushButton("Get Visual C++ x64 from Microsoft…")
+        self.vc_repair.clicked.connect(self.open_vc_runtime)
+        self.vc_repair.hide()
+        layout.addWidget(self.vc_repair)
         self.picker = QWidget()
         layout.addWidget(self.picker)
         form = QGridLayout(self.picker)
@@ -215,6 +208,8 @@ class RunnerSetup(QDialog):
         form.setColumnStretch(1,1)
         self.combo = QComboBox()
         self.combo.setObjectName("runnerProfile")
+        self.combo.setAccessibleName("Installation")
+        self.combo.setToolTip("Choose a saved runner installation. Each uses its own settings.")
         self.combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.combo.setMinimumContentsLength(12)
         form.addWidget(text("Installation"),0,0)
@@ -225,35 +220,52 @@ class RunnerSetup(QDialog):
         self.completed_tasks = set()
         self.vise_cancel = None
         self.browse = button(actions,"Select runner folder…",self.browse_folder)
+        self.browse.setToolTip("Choose the original installation folder to check a different runner.")
+        self.browse.setIcon(design.icon("folder"))
         self.scan_again=button(actions,"Rescan",self.rescan)
+        self.scan_again.setIcon(design.icon("cycle"))
+        self.scan_again.setToolTip("Check the saved installation again after a move or update.")
+        from support_report import preview
+        self.support_export=QPushButton("Export Diagnostic Report")
+        self.support_export.clicked.connect(
+            lambda: preview(self.studio, details=self.details.text()+" "+self.warning.text(), parent=self))
 
         actions.addStretch()
 
         self.card = QFrame()
         self.card.setObjectName("summary")
         self.grid = QGridLayout(self.card)
-        self.grid.setContentsMargins(15,12,15,12)
+        self.grid.setContentsMargins(design.M, design.S, design.M, design.S)
+        self.grid.setHorizontalSpacing(design.L)
+        self.grid.setVerticalSpacing(design.XS // 2 if compact else design.XS)
         self.grid.setColumnStretch(1,1)
         layout.addWidget(self.card)
         self.warning = text("")
         self.warning.setObjectName("hint")
+        self.warning.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.warning)
         self.resource_controls=QWidget()
         resource_actions=QVBoxLayout(self.resource_controls)
         resource_actions.setContentsMargins(0,0,0,0)
+        resource_actions.setSpacing(gap)
         self.resource_status=text("")
         resource_actions.addWidget(self.resource_status)
         from resource_dialog import authorization_control
         self.permission_controls = QWidget()
         permissions = QVBoxLayout(self.permission_controls)
         permissions.setContentsMargins(0,0,0,0)
+        permissions.setSpacing(gap)
         resource_actions.addWidget(self.permission_controls)
         self.authorization = authorization_control(self, permissions)
         self.authorization.toggled.connect(self.resume_authorized)
-        self.resource_choose=button(resource_actions,"Select different game folder…",self.choose_original)
-        self.resource_manual=button(resource_actions,"Select existing META/XML file…",self.choose_manual_xml)
-        self.resource_alternate = button(resource_actions, "", self.open_alternate)
-        self.resource_details=button(resource_actions,"Resource diagnostics",self.show_resource_diagnostics)
+        paths = QHBoxLayout()
+        resource_actions.addLayout(paths)
+        self.resource_choose = button(paths, "Select different game folder…", self.choose_original)
+        self.resource_manual = button(paths, "Select existing META/XML file…", self.choose_manual_xml)
+        options = QHBoxLayout()
+        resource_actions.addLayout(options)
+        self.resource_alternate = button(options, "", self.open_alternate)
+        self.resource_details = button(options, "Resource diagnostics", self.show_resource_diagnostics)
         self.resource_controls.hide()
         layout.addWidget(self.resource_controls)
         self.requested_folder=""
@@ -263,10 +275,19 @@ class RunnerSetup(QDialog):
         self.accept_version = button(layout,"Use detected version",self.accept_detected)
         self.use_pair = button(layout,"Use verified installation",self.select_pair)
         self.shortcut = button(layout, "Save Play shortcut…", self.save_shortcut)
-        self.shortcut.setToolTip("Start this installation with add-ons while Studio is closed. Original Play stays unchanged.")
+        self.shortcut.setToolTip("Start this runner with add-ons while Studio is closed.")
+        self.link_result=QLabel("Play shortcut saved")
+        self.link_result.setObjectName("success")
+        self.link_result.hide()
+        layout.addWidget(self.link_result)
+        self.link_result_timer=QTimer(self)
+        self.link_result_timer.setSingleShot(True)
+        self.link_result_timer.timeout.connect(self.link_result.hide)
         self.more = button(layout,"Advanced options",self.toggle)
 
         self.more.setObjectName("more")
+        self.more.setCheckable(True)
+        self.more.setToolTip("Show or hide installation details, maintenance and the quick start guide.")
         self.advanced = QWidget()
         layout.addWidget(self.advanced)
         grid = QGridLayout(self.advanced)
@@ -279,6 +300,12 @@ class RunnerSetup(QDialog):
             control.clicked.connect(lambda _,a=action:self.manage(a))
             self.maintenance[action] = control
             grid.addWidget(control,i//2,i%2)
+        self.manual_checksum = QPushButton("Verify checksum manually…")
+        self.manual_checksum.clicked.connect(self.manual_release_check)
+        grid.addWidget(self.manual_checksum, 2, 1)
+        self.remove_integration = QPushButton("Remove Vehicle Forge integration…")
+        self.remove_integration.clicked.connect(self.remove_mod)
+        grid.addWidget(self.remove_integration, 4, 0, 1, 2)
         self.alternate = QPushButton()
         self.alternate.clicked.connect(self.open_alternate)
         grid.addWidget(self.alternate,3,0,1,2)
@@ -290,13 +317,29 @@ class RunnerSetup(QDialog):
         grid.addWidget(self.manual_binding,6,0,1,2)
         self.preparation_progress.connect(self.show_operation)
         self.advanced.hide()
+        technical = QWidget()
+        readings = QVBoxLayout(technical)
+        readings.setContentsMargins(0,0,0,0)
+        hidden = design.disclosure(readings, "Technical details")
+        readings.itemAt(0).widget().toggled.connect(self.fit)
         self.details = text("")
+        self.details.setTextFormat(Qt.PlainText)
         self.details.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        grid.addWidget(self.details,5,0,1,2)
-        button(grid,"Quick start guide",lambda:self.studio.guide())
+        hidden.addWidget(self.details)
+        grid.addWidget(technical, 8, 0, 1, 2)
+        grid.addWidget(self.support_export, 9, 0, 1, 2)
+        guide = QPushButton("Quick start guide")
+        guide.setIcon(design.icon("info"))
+        guide.clicked.connect(lambda: self.studio.guide())
         if automatic:
-            for label in self.steps:label.hide()
+            for label in self.steps:
+                label.hide()
+            actions.removeWidget(self.scan_again)
+            grid.addWidget(self.scan_again, 5, 0)
+            grid.addWidget(guide, 5, 1)
             self.scan_again.hide()
+        else:
+            grid.addWidget(guide, 5, 0, 1, 2)
         layout.addStretch()
         self.progress = QProgressBar()
         self.progress.setRange(0,len(PREPARATION_TASKS))
@@ -306,6 +349,7 @@ class RunnerSetup(QDialog):
         self.progress_panel = QWidget()
         progress_layout = QVBoxLayout(self.progress_panel)
         progress_layout.setContentsMargins(0,0,0,0)
+        progress_layout.setSpacing(gap)
         self.operation = text("Ready to prepare.")
         self.completed = text("")
         progress_layout.addWidget(self.operation)
@@ -321,8 +365,12 @@ class RunnerSetup(QDialog):
         self.change = button(footer,"Change runner folder",self.browse_folder)
         footer.addStretch()
         self.active = button(footer,"Set active runner",self.accept)
+        self.choose_exe = button(footer, "Select EXE…", self.browse_executable)
+        self.choose_exe.setAccessibleName("Select runner executable")
+        self.choose_exe.setToolTip("Choose the runner program directly. Studio checks the file without starting it.")
         self.next = button(footer,"Continue",self.advance,True)
         self.finish = button(footer,"Finish",lambda:self.manage("finish"),True)
+        self.finish.setIcon(design.icon("check", design.COLORS["dark"]))
         for control in self.findChildren(QPushButton):
             control.setAutoDefault(False)
         self.combo.currentIndexChanged.connect(self.render)
@@ -332,28 +380,17 @@ class RunnerSetup(QDialog):
         self.select(studio.runner_key,prefer=True)
         if self.ready:
             self.goto(READY)
-        self.resize(min(584,int(studio.screen().availableGeometry().width()*.92)),400)
+        self.resize(min(600, int(studio.screen().availableGeometry().width() * .92)), 400)
         self.fit()
 
     def fit(self):
-        # Size to the current page; keep navigation available on small displays.
-        self.layout().activate()
-        body = self.scroll.widget()
-        width = max(300,self.width()-60)
-        height = body.layout().totalHeightForWidth(width)
-        if height < 0:
-            height = body.sizeHint().height()
-        target = height + self.height()-self.scroll.height() + 10
-        area = self.screen().availableGeometry()
-        self.resize(self.width(),min(max(244,target),int(area.height()*.88)))
-        # Qt retains the top edge when the page grows. Keep the footer above
-        # the taskbar, respecting the current monitor and the window frame.
-        if self.isVisible():
-            frame = self.frameGeometry()
-            x = max(area.left(), min(frame.left(), area.right()-frame.width()+1))
-            y = max(area.top(), min(frame.top(), area.bottom()-frame.height()+1))
-            if (x,y) != (frame.left(),frame.top()):
-                self.move(x,y)
+        fit_setup(self, self.scroll)
+
+    def update_disclosure(self):
+        expanded = not self.advanced.isHidden()
+        self.more.setChecked(expanded)
+        self.more.setIcon(design.icon("chevron-down" if expanded else "chevron-right"))
+        self.more.setAccessibleDescription("Expanded" if expanded else "Collapsed")
 
     @property
     def key(self):
@@ -362,38 +399,46 @@ class RunnerSetup(QDialog):
     def toggle(self):
         self.advanced.setVisible(self.advanced.isHidden())
         if self.automatic:
-            self.active.setVisible(self.page==SELECT and not self.advanced.isHidden() and bool(self.key))
-            self.scan_again.setVisible(not self.advanced.isHidden())
-        self.more.setText("▸  Advanced options" if self.advanced.isHidden() else "▾  Advanced options")
+            self.active.setVisible(bool(self.page == SELECT and not self.advanced.isHidden()
+                                        and self.key in self.rows and (self.key != self.studio.runner_key or self.manual)))
+            self.scan_again.setVisible(self.page == SELECT and not self.advanced.isHidden())
+        self.update_disclosure()
         self.fit()
         if not self.advanced.isHidden():
             QTimer.singleShot(0, self.scroll_down)
 
     def scroll_down(self):
-        self.scroll.ensureWidgetVisible(self.more)
+        if self.more.isVisible():
+            self.scroll.verticalScrollBar().setValue(max(0, self.more.y() - design.XS))
 
-    def select(self,key,prefer=False):
+    def select(self, key, prefer=False, *, current_only=False, inspected=None):
+        # A preparation step only changes the selected installation. Keep
+        # display labels for its siblings until the next scan. Setup and Play
+        # always recheck the selected files; this is never launch evidence.
+        summaries = dict(self.rows) if current_only else {}
+        summaries.pop(key, None)
+        if inspected:
+            summaries.update(inspected)
         self.rows.clear()
         with QSignalBlocker(self.combo):
             self.combo.clear()
             for k in runners.profiles():
                 try:
-                    row = self.rows[k] = runners.inspect(k,display=True)
-                    version = row["version"] if row["version"] not in row["name"] else ""
-                    name = "  ".join(filter(None,(row["name"],version)))
-                    if row.get("original_vfs") or row.get("required_layered") is not None:
-                        layered = row.get("layered_vfs") if row.get("original_vfs") else row["required_layered"]
-                        name += "  ·  " + FORGE_NAME if layered else "  ·  VISE 0.9.7"
-                    name += "  ·  "+runners.label(k)
-                except ERRORS:
-                    if k==runners.REFERENCE:
-                        name = "Local library · No runner configured"
+                    row = self.rows[k] = summaries.get(k) or runners.inspect(k, display=True)
+                    name = profile_caption(row)
+                    tooltip = str(row["path"])
+                except ERRORS as exc:
+                    self.rows.pop(k, None)
+                    tooltip = str(exc)
+                    if k == runners.REFERENCE:
+                        name = "Local library"
                     else:
                         try:
-                            name = "Unavailable · "+runners.label(k)
+                            name = "Unavailable (" + Path(runners.label(k).split(" ·", 1)[0]).name + ")"
                         except ERRORS:
-                            name = "Unavailable · Unreadable profile"
-                self.combo.addItem(name,k)
+                            name = "Unavailable"
+                self.combo.addItem(name, k)
+                self.combo.setItemData(self.combo.count()-1, tooltip, Qt.ToolTipRole)
             # Older versions recorded both CPU variants from one LMB folder.
             # Hide only the extra unbound stock entry, retaining its on-disk record.
             standard = {Path(r["original_path"]).parent: k for k, r in self.rows.items()
@@ -408,6 +453,7 @@ class RunnerSetup(QDialog):
                     self.combo.removeItem(self.combo.findData(k))
                     if key == k:
                         key = standard[path.parent]
+            distinguish(self.combo, self.rows)
             if prefer and key not in self.rows and not self.manual:
                 key = preferred(self.rows) or key
             self.combo.setCurrentIndex(self.combo.findData(key))
@@ -418,43 +464,204 @@ class RunnerSetup(QDialog):
         self.render()
 
     def rescan(self):
-        self.select(self.key, prefer=True)
+        key = self.key
+        if not self.check_saved_update(key):
+            self.select(key, prefer=True)
+
+    def check_saved_update(self, key):
+        """Check only the selected binding. Never switch to a neighbouring installation."""
+        if self.worker or not key or key == runners.REFERENCE:
+            return False
+        row = self.rows.get(key)
+        if row and not row.get("runner_update") and not (row.get("original_vfs") or row.get("native_bound")):
+            return False
+        try:
+            binding = load(runners.directory(key) / "runner.json")
+        except ERRORS:
+            return False
+        if not (binding.get("originalVfs") or binding.get("nativeMod")) or not binding.get("layeredVfs") or binding.get("alternateOf"):
+            return False
+        from vehicle_runtime.runner_update import inspect_change
+        self.start_scan("Checking the saved runner for updates…", lambda stop: inspect_change(key, stop),
+                        lambda: self.update_checked(key))
+        return True
+
+    def resume_changed_runner(self):
+        key = self.studio.runner_key
+        row = self.rows.get(key)
+        if self.isVisible() and (not row or row.get("runner_update")):
+            self.check_saved_update(key)
+
+    def update_checked(self, key):
+        worker, stopped = self.end_scan()
+        if stopped:
+            return
+        if worker.error:
+            self.unavailable("Runner update stopped. " + worker.error.splitlines()[0])
+            self.details.setText(worker.diagnostics)
+            return
+        self.select(key)
+        if worker.result:
+            row = self.rows.get(key, {})
+            if not row.get("runner_update") or (Path(row["path"]), row["sha256"]) != worker.result:
+                self.unavailable("The installation changed during the scan. Retry setup.")
+                return
+            self.manual = None
+            self.begin_setup()
 
     def browse_folder(self):
-        folder=QFileDialog.getExistingDirectory(self,"Select runner folder")
+        folder=QFileDialog.getExistingDirectory(self,"Select runner folder for automatic setup")
         if not folder:
             return
-        self.manual=None
-        self.set_busy("Searching the selected folder for compatible runners…")
-        self.worker=Work(self,lambda:folder_candidates(folder))
-        self.worker.finished.connect(lambda:self.folder_scanned(folder))
+        self.scan_folder(folder)
+
+    def browse_executable(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Select runner executable", "",
+                                              "Windows executables (*.exe)")
+        if path:
+            self.scan_folder(path)
+
+    def start_scan(self, message, check, finished):
+        import threading
+        self.vise_cancel = event = threading.Event()
+        self.set_busy(message)
+        self.skip.setText("Cancel")
+        self.skip.setEnabled(True)
+        self.worker = Work(self, lambda: check(event.is_set))
+        self.worker.finished.connect(finished)
         self.worker.start()
 
-    def folder_scanned(self,folder):
-        worker,self.worker=self.worker,None
+    def end_scan(self):
+        worker, self.worker = self.worker, None
+        stopped = self.vise_cancel.is_set()
+        self.vise_cancel = None
+        self.skip.setText("Close")
         worker.deleteLater()
         self.set_busy("")
+        return worker, stopped
+
+    def scan_folder(self, folder):
+        from vehicle_runtime.runner_release import inspect_selected
+        from vehicle_runtime.runner_identity import identify
+        self.manual = None
+
+        self._native_pending = None
+
+        def scan(stop):
+            from vehicle_runtime import moonshot
+            if root := moonshot.pending(folder):
+                return [], [], [], moonshot.plan(root, stop)
+            found, hints, *details = folder_candidates(folder, diagnostics=True)
+            issues = details[0] if details else []
+            if not found and len(hints) == 1 and not stop():
+                # Resolve the original before adding a profile. This keeps the installed
+                # library when the launcher has updated the same path in place.
+                path = hints[0]
+                evidence = identify(path, runners.digest(path))
+                if adapters.adapter(evidence.family) and not evidence.problem:
+                    self.preparation_progress.emit("Checking runner capabilities and official checksums…")
+                    inspect_selected(path, cancelled=stop)
+                    return [path], [], issues
+            return found, hints, issues
+
+        self.start_scan("Checking the selected runner…", scan, lambda: self.folder_scanned(folder))
+
+    def folder_scanned(self, folder):
+        worker, stopped = self.end_scan()
+        if stopped:
+            return
+        # A failed selection must not leave the previous runner's setup action enabled.
+        with QSignalBlocker(self.combo):
+            self.combo.setCurrentIndex(-1)
+        self.render()
         try:
             if worker.error:
                 raise ValueError(worker.error)
-            found,hints=worker.result
-            if found:
-                keys = [runners.add(path) for path in found]
+            found,hints,*diagnostics=worker.result
+            if len(diagnostics) == 2:
+                self._native_pending = diagnostics[1]
+                if resources(self.home, layered=True)[1]:
+                    self.goto(DATA)
+                    return
+                self.prepare_direct()
+                return
+            choices = list(dict.fromkeys([*found, *hints]))
+            if len(choices) > 1:
+                # Do not create profiles or check remote sources for unselected siblings.
+                paths = [str(path) for path in choices]
+                choice, ok = QInputDialog.getItem(self, "Select runner executable",
+                    "Several possible runners were found. Choose the program to check.",
+                    paths, 0, False)
+                if ok and choice in paths:
+                    self.scan_folder(choice)
+                return
+            if found or hints:
+                # A hint is saved for setup only. Never invoke automatic setup on unreviewed evidence.
+                keys = [runners.add(path) for path in (found or hints[:1])]
                 rows = {key:runners.inspect(key,display=True) for key in keys}
-                self.select(preferred_in_folder(rows,self.manual))
-                self.begin_setup()
+                self.select(preferred_in_folder(rows,self.manual), current_only=True, inspected=rows)
+                if found:
+                    # Only a fresh, explicit folder choice requests automatic
+                    # preparation. A saved profile may need repair or review.
+                    self._selected_for_setup = self.key
+                    try:
+                        self.begin_setup()
+                    finally:
+                        self._selected_for_setup = None
             else:
-                self.warning.setText("No compatible runner found. Select the folder containing the existing supported 64-bit runner.")
+                messages = diagnostics[0] if diagnostics else []
+                self.warning.setText(messages[0] if messages else
+                    "No runner executable found. Select the complete installation or use Select EXE… to check a program directly.")
+                self.details.setTextFormat(Qt.PlainText)
+                self.details.setText("\n".join(messages) or self.warning.text())
+                self.details.setVisible(self.details.text() != self.warning.text())
                 self.warning.show()
                 self.fit()
         except ERRORS as exc:
-            self.warning.setText("Could not check this folder. Choose a different installation.\n"+str(exc))
+            self.warning.setText("Runner setup stopped. " + str(exc))
             self.warning.show()
             self.fit()
 
+    def prepare_direct(self):
+        from vehicle_runtime import moonshot
+        from vehicle_runtime.game_environment import source_title
+        from vehicle_runtime.runner_release import inspect_selected
+        reviewed, self._native_pending = self._native_pending, None
+        folder, _, version, sdk, published, _ = reviewed
+        self.goto(SELECT)
+        try:
+            directory, error = resources(self.home, layered=True)
+            if error or not directory:
+                raise ValueError(error or "Select the original game folder.")
+            space = moonshot.space_message(reviewed, Path(directory) / "game_scarlett_master.exe")
+        except ERRORS as exc:
+            self.unavailable(str(exc))
+            return
+        message = ("Release inventory matched." if published else "Publisher unverified. Only continue if you trust this folder.")
+        if QMessageBox.question(self, "LMB Native Setup",
+                f"LMB {version} · Direct3D {sdk} · Experimental\n{folder}\n{message}\n\n"
+                "Run this installation’s Native Setup on your original game files? "
+                "Studio creates a separate direct player in your workspace without baking shaders or textures. "
+                f"The original launcher is unchanged. Gameplay is unconfirmed.\n{space}",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+            return
+
+        def prepare(stop):
+            title = source_title(self.home, layered=True)
+            path = moonshot.prepare(reviewed, title, consent=True, cancelled=stop)
+            inspect_selected(path, cancelled=stop, expected_family="moonshot")
+            return [path], [], []
+
+        self.start_scan("Preparing a separate LMB direct player…", prepare, lambda: self.folder_scanned(folder))
+
     def use_saved(self,*_):
-        if self.key in self.rows and not self.worker:
-            self.manual=None
+        if self.worker:
+            return
+        if self.key not in self.rows or self.rows[self.key].get("runner_update"):
+            if self.check_saved_update(self.key):
+                return
+        if self.key in self.rows:
+            self.manual = None
             self.render()
             self.begin_setup()
 
@@ -487,13 +694,83 @@ class RunnerSetup(QDialog):
             return
         self.begin_setup()
 
+    def manual_release_check(self):
+        """Keep independent checks available for offline use."""
+        row = self.rows.get(self.key)
+        if self.worker or not row or not row.get("reviewable"):
+            return
+        family = row["identity"].family
+        archive = None
+        if not adapters.adapter(family).components:
+            choice = QMessageBox(self)
+            choice.setWindowTitle("Verify this installation")
+            choice.setText("Which file has a published SHA-256?")
+            offline = choice.addButton("Verify local ZIP", QMessageBox.AcceptRole)
+            manual = choice.addButton("Use EXE checksum", QMessageBox.ActionRole)
+            choice.addButton(QMessageBox.Cancel)
+            choice.exec()
+            if choice.clickedButton() is offline:
+                archive = QFileDialog.getOpenFileName(self, "Select original runner ZIP",
+                    str(Path(row["path"]).parent.parent), "Runner ZIP (*.zip)")[0]
+                if not archive:
+                    return
+            elif choice.clickedButton() is not manual:
+                return
+        independent, ok = QInputDialog.getText(self, "Verify original runner",
+            "Paste the SHA-256 from an independent trusted source for this exact "
+            + ("release ZIP. " if archive else "executable. ") +
+            "Do not use a value calculated from the selected folder.")
+        if ok and independent.strip():
+            self.verify_release(row, independent=independent.strip(), archive=archive)
+
+    def verify_release(self, row, *, independent="", archive=None):
+        """The Verify installation action requests an automatic check, not a local approval."""
+        from vehicle_runtime import runner_release
+        family = row["identity"].family
+        path = Path(row["path"])
+        sha = row["sha256"]
+        version = row["identity"].version
+        self.start_scan("Checking runner files and SHA-256…", lambda cancelled: runner_release.verify(
+            path, family, sha, consent=True, independent=independent, archive=archive,
+            version=version, cancelled=cancelled), lambda: self.verified_release(path))
+
+    def verified_release(self, path):
+        worker, stopped = self.end_scan()
+        if stopped:
+            return
+        if worker.error:
+            self.unavailable(worker.error.splitlines()[0])
+            self.details.setText(worker.diagnostics)
+        else:
+            self.scan_folder(str(path))
+
+    def open_vc_runtime(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from vehicle_runtime.graphics_runtime import VC_REDIST
+        if not QDesktopServices.openUrl(QUrl(VC_REDIST)):
+            self.unavailable("Open the Microsoft installer at " + VC_REDIST)
+
     def begin_setup(self):
         """Continue only from a deliberate selection, never a speculative rescan."""
         row=self.rows.get(self.key)
         if not row or self.worker is not None:
             return
+        if row.get("reviewable"):
+            self.verify_release(row)
+            return
         if not row.get("profile_id"):
-            self.unavailable("Unverified runner version. Choose another installation.")
+            self.unavailable(row["identity"].message if row.get("identity") else "Unverified runner version. Choose another installation.")
+            return
+        if (row.get("origin_unverified") and hasattr(self.studio, "say")
+                and getattr(self, "_warned_runner", None) != row["sha256"]):
+            self._warned_runner = row["sha256"]
+            self.studio.say(adapters.ORIGIN_WARNING, "warning")
+        if row.get("native_offer") and (not row.get("native_mod") or row.get("graphics_action")):
+            self.prepare_mod(row)
+            return
+        if row.get("native_bound") and not row.get("native_mod"):
+            self.unavailable(row["error"] or "Review the installed mod in Runner setup.")
             return
         if row.get("source_build"):
             self.prepare_source(row)
@@ -525,6 +802,10 @@ class RunnerSetup(QDialog):
         self.resume_setup()
 
     def resume_setup(self):
+        if self._native_pending:
+            if not self.data_error:
+                self.prepare_direct()
+            return
         if self.auto_pending and not self.data_error and not self.environment_error:
             self.goto(PREPARE)
             if self.page==PREPARE:
@@ -538,11 +819,17 @@ class RunnerSetup(QDialog):
 
     def unavailable(self, message):
         self.goto(SELECT)
+        row = self.rows.get(self.key, {})
+        # A late setup error supersedes the earlier "Compatible" summary. The
+        # independent warning about an unverified origin must remain visible.
+        if self.setup_status is not None and self.task in ("ready", "bind"):
+            self.setup_status.setText("Review setup")
+        if row.get("origin_unverified") and adapters.ORIGIN_WARNING not in message:
+            message = adapters.ORIGIN_WARNING + "\n" + message
         self.warning.setText(message)
         self.warning.show()
-        self.browse.show()
-        row = self.rows.get(self.key, {})
-        self.next.setText("Check again" if row.get("stock_target") or needs_player_setup(row) else "Choose another folder")
+        self.set_next_action("Verify installation" if row.get("reviewable") else
+                             "Check again" if row.get("stock_target") or needs_player_setup(row) else "Choose another folder")
         self.next.setEnabled(True)
 
     def prepare_source(self, row):
@@ -609,8 +896,61 @@ class RunnerSetup(QDialog):
             return
         self.prepare_player(row, result)
 
-    def prepare_player(self, row, build=None):
+    def _review_install(self, row, *, mod):
+        try:
+            dialog = RunnerInstall(self, row, mod=mod)
+        except ERRORS as exc:
+            self.unavailable("Check your saved installation and rescan. " + str(exc))
+            return None
+        try:
+            if dialog.exec() == QDialog.Accepted and dialog.install.isEnabled():
+                return dialog.mod, dialog.layered
+        finally:
+            dialog.deleteLater()
+        return None
+
+    def prepare_mod(self, row):
+        """One scoped trust decision, then the ordinary resource and pairing checks."""
         import threading
+        from vehicle_runtime import mod_service
+        pair = row["native_offer"]
+        key = self.key
+        repair = bool(row.get("native_repair"))
+        if repair or row.get("graphics_action") or not row.get("native_approved"):
+            result = self._review_install(row, mod=True)
+            if result is None:
+                return
+            mod, layered = result
+            if not mod:
+                self.goto(SELECT)
+                self._start_player(row, layered)
+                return
+        self.vise_cancel = threading.Event()
+        self.set_busy("Checking the runner and its mods folder…")
+        self.skip.setText("Cancel")
+        self.skip.setEnabled(True)
+        self.worker = Work(self, lambda: mod_service.setup(
+            key, Path(pair["path"]), pair["runner"], reviewed=pair, repair=repair,
+            progress=self.preparation_progress.emit, cancelled=self.vise_cancel.is_set))
+        self.worker.finished.connect(self.player_finished)
+        self.worker.start()
+
+    def remove_mod(self):
+        from vehicle_runtime import mod_service
+        key = self.key
+        if self.worker or not self.rows.get(key, {}).get("native_bound"):
+            return
+        choice = QMessageBox.question(self, "Remove Vehicle Forge integration",
+            "Remove the verified Vehicle Forge plugin and its generated files? The normal launcher "
+            "will no longer load these add-ons. Your projects, packages and other mods will stay.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if choice == QMessageBox.Yes:
+            self.set_busy("Removing the Vehicle Forge integration…")
+            self.worker = Work(self, lambda: mod_service.remove(key))
+            self.worker.finished.connect(lambda: self.integration_finished("remove_mod"))
+            self.worker.start()
+
+    def prepare_player(self, row, build=None):
         from vehicle_runtime import managed_player, player, player_component
         path, sha = Path(row["path"]), row["sha256"]
         key = self.key
@@ -623,7 +963,29 @@ class RunnerSetup(QDialog):
         if archive and (not pin or pin.archive != archive or build):
             self.unavailable("Player availability changed. Rescan the original folder.")
             return
-        if target or not approval(path, sha):
+        # Automatic setup is limited to the supported, separate managed player.
+        # Alternate runtimes, developer builds and changes to originals keep their own review.
+        prepare_managed = (self.automatic and getattr(self,"_selected_for_setup",None) == self.key
+                           and target and direct and row.get("support_available")
+                           and row.get("required_layered") is None and not (build or archive)
+                           and not row.get("native_bound") and not row.get("native_unavailable")
+                           and not row.get("installation_issue"))
+        if prepare_managed and row.get("origin_unverified"):
+            prepare_managed = False
+        if prepare_managed:
+            record = load(runners.directory(key) / "runner.json")
+            prepare_managed = "managedSourceSha256" not in record or record.get("layeredVfs") is True
+        if prepare_managed:
+            layered = True
+        elif target and direct and not archive and not build:
+            if not row.get("support_available"):
+                self.unavailable(setup_blocker(row))
+                return
+            result = self._review_install(row, mod=False)
+            if result is None:
+                return
+            _, layered = result
+        elif target or not approval(path, sha):
             question = QMessageBox(self)
             if target:
                 folder = managed_player.folder_for(key)
@@ -633,13 +995,20 @@ class RunnerSetup(QDialog):
                 question.setWindowTitle("Prepare a private player?")
                 runner_name = description(target).partition(" ·")[0]
                 question.setText(f"Set up {runner_name} with original VISE 0.9.7?")
-                message = ("Studio uses verified local files in a separate folder. Your original installation "
-                           "stays unchanged. No build tools are needed. Allow 100 MiB plus a private copy of "
-                           "matching saves. Play through Studio or the prepared profile.")
+                message = ("Studio prepares a separate player from verified local files. "
+                           "Your original files stay unchanged. Saves and vehicles use separate space.")
                 if direct:
-                    message = ("Studio uses a private copy. The original stays unchanged. "
-                               "Allow 500 MiB for the runner, 4.5 GiB on a game drive with hardlinks, "
-                               "plus saves and vehicles. Missing Direct3D files need 33.4 MiB from Microsoft.")
+                    reason = row.get("native_unavailable") or row.get("native_note", "")
+                    message = ("Studio keeps a separate player and leaves the original files unchanged.\n"
+                               + runner_space.managed_space(self.home, key, self.folder, row))
+                    if adapters.is_darner(target):
+                        message += " Generated native files and shader caches may need more space."
+                    if reason:
+                        message = reason + "\n" + message
+                    if row.get("origin_unverified"):
+                        message = adapters.ORIGIN_WARNING + "\n" + message
+                    if row.get("runner_update"):
+                        message += " Studio will keep the installed vehicles and a recovery copy of the previous player."
                     details = (f"Original: {path}\nSHA-256 {sha}\nPrivate copy: {folder}\n"
                                "The original program stays byte-identical. No compiler is required.\n")
                 else:
@@ -647,8 +1016,8 @@ class RunnerSetup(QDialog):
                     details = (f"Original: {path}\nSHA-256 {sha}\nPrivate player: {folder}\n"
                                f"SHA-256 {host}\n")
                 if pin:
-                    message = ("Studio will verify a separate player and set up VISE. Allow 150 MiB "
-                               "plus your matching saves. Your original installation stays unchanged.")
+                    message = ("Studio will verify the separate player and set up VISE. "
+                               "Your original installation stays unchanged.")
                     if pin.url:
                         message += f" Missing player files will be downloaded ({pin.size / 1024**2:.1f} MiB)."
                     from vehicle_runtime.source_player import AGILITY
@@ -667,59 +1036,27 @@ class RunnerSetup(QDialog):
                 question.setText("Allow original VISE 0.9.7 for this adapted runner? Use a dedicated folder without other plugins.")
                 message = f"{path}\nYour runner stays unchanged. Developer diagnostics stay off."
                 details = f"Host SHA-256 {sha}\n"
-            # Offer a new pairing only on a fresh, directly supported original.
-            # When a private copy has moved, preserve its recorded VISE version.
-            choice = None
-            if target and direct and not archive and not build:
-                try:
-                    record = load(runners.directory(key) / "runner.json")
-                    if row.get("required_layered") is not None:
-                        layered = row["required_layered"]
-                    elif "managedSourceSha256" in record:
-                        layered = record.get("layeredVfs") is True
-                    else:
-                        layered = True
-                        choice = QCheckBox("Use Vise Forge (recommended)", question)
-                        choice.setChecked(True)
-                        choice.setObjectName("layeredVfs")
-                        choice.setToolTip("Clear to use official VISE 0.9.7 with separate startup data.")
-                        question.setCheckBox(choice)
-                except ERRORS as exc:
-                    self.unavailable("Check the saved runner profile and rescan. " + str(exc))
-                    return
-
-            def review(use_layered):
-                if use_layered:
-                    from vehicle_runtime import stock_player
-                    version, url, pin_sha, size = player.FORGE_VERSION, player.LAYERED_URL, player.LAYERED_PIN, player.LAYERED_SIZE
-                    components = stock_player.FORGE_0910
-                else:
-                    version, url, pin_sha, size = "0.9.7", player.URL, player.PIN, player.SIZE
-                    components = player.UPSTREAM_097
-                note = ""
-                if target and direct:
-                    runtime = FORGE_NAME if use_layered else f"Original VISE {version}"
-                    question.setText(f"Allow {runtime} for {runner_name}?")
-                    if use_layered:
-                        note = "Vise Forge reads the original startup data at launch. No separate META/XML export is needed."
-                    else:
-                        note = "VISE 0.9.7 needs a readable startup META/XML file or a verified export."
-                    if row.get("required_layered") is not None:
-                        note += f" This separate profile uses only {runtime}."
-                    note += "\n\n"
-                question.setInformativeText(note + message +
-                    f"\nMissing runtime files are verified after download ({size / 1024**2:.1f} MiB).")
-                question.setDetailedText(details + f"{url}\nZIP SHA-256 {pin_sha}\n" +
-                                         "\n".join(f"{k}  {v}" for k,v in components.items()))
-            if choice is not None:
-                choice.toggled.connect(review)
-            review(layered)
+            url, runtime_note = runner_space.runtime_source(False)
+            question.setTextFormat(Qt.PlainText)
+            question.setInformativeText(message + "\n" + runtime_note)
+            question.setDetailedText(details + f"{url}\nZIP SHA-256 {player.PIN}\n" +
+                                     "\n".join(f"{k}  {v}" for k, v in player.UPSTREAM_097.items()))
             question.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+            if row.get("origin_unverified"):
+                question.button(QMessageBox.Yes).setText("Trust && Install")
             question.setDefaultButton(QMessageBox.Cancel)
             if question.exec() != QMessageBox.Yes:
                 return
-            if choice is not None:
-                layered = choice.isChecked()
+        self._start_player(row, layered, build)
+
+    def _start_player(self, row, layered, build=None):
+        import threading
+        from vehicle_runtime import managed_player, player
+        path, sha = Path(row["path"]), row["sha256"]
+        key = self.key
+        target = row.get("stock_target")
+        direct = bool(row.get("prepare_original"))
+        archive = row.get("runner_component")
         self.vise_cancel = threading.Event()
         self.set_busy("Checking Vise Forge…" if layered else "Checking VISE 0.9.7…")
         self.skip.setText("Cancel")
@@ -749,7 +1086,9 @@ class RunnerSetup(QDialog):
         worker.deleteLater()
         self.skip.setText("Close")
         self.set_busy("")
-        self.select(self.key)
+        if not worker.error and self.rows.get(self.key, {}).get("runner_update"):
+            self.manual = runners.saved_target(self.key)
+        self.select(self.key, current_only=True)
         if worker.error:
             row = self.rows.get(self.key, {})
             self.unavailable(setup_blocker(row) if player_runtime_blocked(row) else
@@ -776,11 +1115,13 @@ class RunnerSetup(QDialog):
         self.render()
 
     def previous(self):
+        self._native_pending = None
         self.auto_pending=False
         self.preparation_chain=False
         self.goto(SELECT if self.automatic else self.page-1)
 
     def summary(self, rows):
+        self.setup_status = None
         while self.grid.count():
             old = self.grid.takeAt(0).widget()
             old.hide()
@@ -790,13 +1131,11 @@ class RunnerSetup(QDialog):
             caption_label.setWordWrap(False)
             self.grid.addWidget(caption_label,index,0,Qt.AlignTop)
             if caption=="Executable" and Path(value).is_absolute():
-                executable=QLabel(Path(value).name)
-                executable.setTextFormat(Qt.PlainText)
-                executable.setToolTip(value)
+                executable = PathLabel(value, Path(value).name)
                 executable.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 self.grid.addWidget(executable,index,1)
                 continue
-            if caption in ("Location","Original game files","Modded game environment") and Path(value).is_absolute():
+            if caption in ("Location","Original game files","Modded game environment","Mods folder") and Path(value).is_absolute():
                 self.grid.addWidget(PathLabel(value),index,1)
                 continue
             label = QLabel()
@@ -806,6 +1145,8 @@ class RunnerSetup(QDialog):
             label.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
             label.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self.grid.addWidget(label,index,1)
+            if caption == "Status":
+                self.setup_status = label
         self.card.setVisible(bool(rows))
 
     def selected_resources(self):
@@ -814,7 +1155,7 @@ class RunnerSetup(QDialog):
     def render(self):
         row = self.rows.get(self.key)
         # Re-evaluate the startup requirements when switching profiles in either direction.
-        layered = bool(row and row.get("layered_vfs") is True)
+        layered = bool(self._native_pending or (row and (row.get("layered_vfs") is True or runner_space.is_mod(row))))
         if self.layered != layered:
             self.layered = layered
             self.folder, self.data_error = self.selected_resources()
@@ -834,10 +1175,12 @@ class RunnerSetup(QDialog):
                 except ERRORS:
                     binding = "Unreadable binding"
         self.task = task_for(row, binding)
-        self.environment_error = deployment_error(self.folder) if not binding and not self.data_error else ""
+        native = bool(row and row.get("native_mod"))
+        mod_route = bool(self._native_pending or runner_space.is_mod(row))
+        self.environment_error = deployment_error(self.folder) if not mod_route and not binding and not self.data_error else ""
         target=self.manual or profile
         self.needs_overlay=False
-        if (not binding and not self.data_error and self.folder and target in RUNNER_PROFILES
+        if (not mod_route and not binding and not self.data_error and self.folder and target in RUNNER_PROFILES
                 and target!="larp-city" and not (row and row.get("original_vfs"))):
             try:
                 self.needs_overlay=bool(self.environment_error or
@@ -857,14 +1200,21 @@ class RunnerSetup(QDialog):
             except ERRORS:
                 self.switch_shared.setEnabled(False)
         self.manual_binding.setEnabled(self.task=="bind" and not self.data_error and not conflict)
-        self.ready = known and not conflict and not self.data_error and self.task=="ready"
-        if conflict or (not row):
+        self.ready = (known and not conflict and not self.data_error and self.task=="ready"
+                      and not (row and row.get("graphics_action")))
+        # Before Native Setup the launcher has no playable executable yet.
+        if conflict or (not row and not (self._native_pending and self.page == DATA)):
             self.page = SELECT
         elif self.page==PREPARE and self.data_error:
             self.page = DATA
         elif self.page==READY and not self.ready:
             self.page = SELECT if conflict or not known else DATA if self.data_error else PREPARE
         self.heading.setText(TITLES[self.page])
+        symbol = ("folder", "cube", "settings", "check")[self.page]
+        self.page_icon.setPixmap(design.icon(symbol, design.COLORS["accent"]).pixmap(design.XL, design.XL))
+        self.choose_exe.setVisible(self.page == SELECT)
+        if not self.automatic:
+            self.skip.setText("Work offline" if self.page == SELECT and not row and not self.studio.isVisible() else "Close")
         if self.automatic:
             self.skip.setText("Work offline" if self.page==SELECT and not row else "Close")
             self.skip.setVisible(self.page!=READY)
@@ -872,15 +1222,17 @@ class RunnerSetup(QDialog):
             self.combo.setVisible(profiles)
             self.picker.layout().itemAtPosition(0,0).widget().setVisible(profiles)
         for i,label in enumerate(self.steps):
-            fg,bg = (("#102624","#63dfc7") if i==self.page else
-                     ("#8be2ce","#203c39") if i<self.page else ("#9baabb","#222c35"))
+            fg_key, bg_key = (("dark", "accent") if i == self.page else
+                              ("accent", "selected") if i < self.page else ("muted", "raised"))
+            fg, bg = design.COLORS[fg_key], design.COLORS[bg_key]
             label.setText(f"{i+1}  {('Runner','Game files','Prepare','Ready')[i]}" + ("  ✓" if i<self.page else ""))
-            label.setStyleSheet(f"background:{bg};color:{fg};font-weight:600;padding:7px 0;border-radius:5px")
-        self.picker.setVisible(self.page==SELECT)
+            label.setStyleSheet(f"background:{bg};color:{fg};font-weight:600;padding:4px 0;border-radius:4px")
+        self.picker.setVisible(self.page == SELECT and bool(row or not self.automatic or not self.combo.isHidden()))
 
         self.back.setVisible(self.page in (DATA,PREPARE))
         self.change.setVisible(self.page==READY)
-        self.active.setEnabled(bool(self.key) and not (conflict and profile))
+        self.can_activate = bool(row and self.key) and not conflict
+        self.active.setEnabled(self.can_activate)
         self.active.setText("Save for setup only" if row and not known else "Set active runner")
         self.pair_key = None
         if row and self.page==SELECT and (not known or conflict):
@@ -899,64 +1251,75 @@ class RunnerSetup(QDialog):
         self.next.setVisible(self.page!=READY)
         self.next.setEnabled(True)
         self.accept_version.setVisible(different)
+        self.manual_checksum.setVisible(bool(self.page == SELECT and row and row.get("reviewable")))
         self.more.setVisible(self.page!=DATA)
         if self.page==DATA:
             self.advanced.hide()
-        self.more.setText("▸  Advanced options" if self.advanced.isHidden() else "▾  Advanced options")
+        self.update_disclosure()
         for action,control in self.maintenance.items():
             control.setEnabled(action=="folder" or bool(self.key and (
                 action in ("open","check") or self.key!=runners.REFERENCE)))
-        self.maintenance["remove"].setEnabled(bool(self.key and self.key not in (self.studio.runner_key,runners.REFERENCE)))
+        bound_mod = bool(row and row.get("native_bound"))
+        self.maintenance["remove"].setEnabled(bool(self.key and not bound_mod and self.key not in (self.studio.runner_key,runners.REFERENCE)))
+        self.remove_integration.setVisible(bound_mod and self.page in (SELECT, READY))
         relevant={SELECT:("folder","open","edit","remove","check"),
                   DATA:(),PREPARE:("check","restore"),
                   READY:("open","edit","check","restore")}
         for action,control in self.maintenance.items():
-            visible = action in relevant[self.page]
+            visible = action in relevant[self.page] and bool(row or self.key not in (None, runners.REFERENCE))
             if action=="restore":
                 visible = bool(visible and row and not row.get("player_eligible") and
                                (runners.directory(self.key)/"Backups/latest.json").is_file())
             control.setVisible(visible)
-        self.manual_binding.setVisible(self.page==PREPARE and self.task=="bind")
+        self.manual_binding.setVisible(not mod_route and self.page==PREPARE and self.task=="bind")
         direct = bool(row and row.get("original_vfs"))
-        alternate = direct and not conflict and row["pairing_status"] == "verified"
+        alternate = (direct and not conflict and row["pairing_status"] == "verified"
+                     and not adapters.is_darner(profile)
+                     and (native or row.get("native_primary") or not adapters.dynamic(profile)))
         caption = ("Separate VISE 0.9.7 profile…" if self.layered else
                    f"Separate {FORGE_NAME} profile…")
+        if native:
+            caption = "Separate managed profile…"
+        elif row and row.get("native_primary"):
+            caption = "Return to mods profile…"
         for control in (self.alternate, self.resource_alternate):
             control.setText(caption)
-            control.setToolTip("Open or create the other VISE profile for this installation. "
+            control.setToolTip("Open or create a separate profile for this installation. "
                                "Your current profile stays unchanged.")
+        if adapters.direct_title(profile) or self._native_pending:
+            alternate = False
         self.alternate.setVisible(alternate)
         self.resource_alternate.setVisible(bool(alternate and self.data_error))
         self.switch_shared.setVisible(self.page==READY and bool(binding and known) and not direct)
-        self.shortcut.setVisible(bool(direct and self.ready and binding and self.page in (SELECT, READY)))
+        self.shortcut.setVisible(bool(direct and not native and self.ready and binding and self.page in (SELECT, READY)))
         self.resource_controls.setVisible(self.page==DATA)
-        self.details.setVisible(self.automatic)
+        self.details.setVisible(bool(row))
         self.details.setText(format_status(row)+"\n"+row["limitations"] if row else "No verified installation selected.")
         warning = ""
         title = "Continue"
         values = []
-        release = description(profile) if profile else "Version unverified"
-        if self.layered:
-            release = release.partition(" ·")[0] + " · " + FORGE_NAME
-        elif row and row.get("provider") == "Original VISE 0.9.7":
-            release = release.partition(" ·")[0] + " · Original VISE 0.9.7 (no diagnostics)"
+        release = profile_caption(row) if profile else "Version unverified"
         if self.page==SELECT:
-            hint = "Select your runner folder, then continue."
-            self.browse.setVisible(bool(row))
+            hint = "Select the installed runner folder. Studio checks its files and available installation methods."
             self.browse.setText("Change runner folder…")
             if row:
                 status = ("Build target mismatch" if conflict and profile else
-                          "Check local runner files" if player_runtime_blocked(row) else
+                          "Repair integration" if row.get("native_repair") else
+                          "Connected via mods" if native else
+                          "Native mods available" if row.get("native_offer") else
+                          "Check local runner files" if row.get("installation_issue") or player_runtime_blocked(row) else
                           "Saved player available" if row.get("source_build") and row.get("source_cached") else
                           "Local build available" if row.get("source_build") else
                           "Private player available" if row.get("support_available") else
                           "Offline editing only" if row.get("stock_target") else
                           "Choose an adapted runner" if not known and not needs_player_setup(row) else
+                          "Setup available" if row.get("origin_unverified") and self.task in ("ready", "bind") else
                           "Compatible" if self.task in ("ready","bind") else
                           "Preparation needed")
-                values = [("Detected runner",description(profile).partition(" ·")[0] if profile else "Version unverified"),("Executable",row["path"]),
-                          ("Location",str(Path(row["path"]).parent)),("Architecture",executable_architecture(row["path"]) or "Unverified"),
+                values = [("Detected runner",release), ("Location", str(Path(row["path"]).parent)),
                           ("Status","Version unverified" if not profile else status)]
+                self.details.setText(self.details.text() + "\nExecutable  " + row["path"] +
+                                     "\nArchitecture  " + (executable_architecture(row["path"]) or "Unverified"))
                 if conflict and profile:
                     warning = runners.target_error(self.manual,row)
                     if self.pair_key:
@@ -974,10 +1337,14 @@ class RunnerSetup(QDialog):
                 hint = "Select the folder containing an existing supported runner."
                 title = "Select runner folder…"
         elif self.page==DATA:
-            hint = "Select your existing game directory once. Studio copies only the required archive (about 4.5 GiB) into a modded environment and protects the original game files."
+            hint = "Select your original game folder."
             selected=self.requested_folder or self.folder
             values = [("Runner", release), ("Original game files",selected or "No folder selected"),
+                      ("Mods folder",row["native_offer"]["mods"]) if native else
                       ("Modded game environment",binding or ("Unavailable on this filesystem" if self.environment_error else "Will be prepared automatically"))]
+            if self._native_pending:
+                values = [("Runner", "LMB Native Setup"), ("Original game files", selected or "No folder selected")]
+            self.resource_status.setVisible(bool(selected or self.resource_result or self.choosing_resources or not self.data_error))
             self.resource_choose.setVisible(bool(selected))
             self.resource_manual.setVisible(not self.layered and bool(selected) and not self.needs_export())
             self.resource_details.setVisible(bool(self.resource_notes))
@@ -1013,13 +1380,16 @@ class RunnerSetup(QDialog):
             warning = {"source":"Choose a compatible adapted runner folder.",
                        "repair":"Select a separate folder with a compatible VISE setup.",
                        "runtime":"Your runner is incomplete. Select another installation.",
-                       "bind":"Studio will prepare the private game environment.",
+                       "bind":"Studio will connect the original game to the mod." if native else "Studio will prepare the private game environment.",
                        "check":(row["error"] or row["runtime_recovery"]) if row else ""}.get(self.task,"")
             if self.environment_error:
                 warning = self.environment_error
                 self.next.setEnabled(False)
+            elif self.task == "bind":
+                hint, warning = warning, ""
         else:
-            hint = "This installation is active." if self.key==self.studio.runner_key else "Finish to use this runner in Studio."
+            hint = ("This installation is active. You can now import a vehicle."
+                    if self.key == self.studio.runner_key else "Finish to use this runner in Studio.")
             try:
                 models = [r["modelId"] for r in library.discover(runners.directory(self.key))]
                 count = f"{len(models)} installed" if models else "None installed"
@@ -1028,13 +1398,11 @@ class RunnerSetup(QDialog):
                 count = "Unavailable"
                 warning = str(exc)
                 self.finish.setEnabled(False)
-            values = [("Runner",release),("Executable",row["path"]),("Location",str(Path(row["path"]).parent)),
-                      ("Game build",row["game"]),("Integration",FORGE_NAME if self.layered else "Verified runtime"),
-                      ("Vehicles",count)]
+            values = [("Runner",release), ("Location",str(Path(row["path"]).parent)), ("Vehicles",count)]
         if self.automatic and self.page==SELECT:
             if not row:
                 self.heading.setText("Connect your game")
-                hint = "Select the folder containing your game runner. Studio checks the version and sets up VISE for compatible runners. You can also edit vehicles offline."
+                hint = "Choose the folder you launch the game from."
                 warning = ""
                 if self.key and self.key!=runners.REFERENCE:
                     self.heading.setText("Runner unavailable")
@@ -1051,17 +1419,99 @@ class RunnerSetup(QDialog):
                 (row.get("stock_target") and not (row.get("support_available") or row.get("source_build"))) or
                 (not row.get("stock_target") and (player_runtime_blocked(row) or (not known and not needs_player_setup(row))))):
             title = "Choose another folder"
+        if self.page == SELECT and row:
+            evidence = row.get("identity")
+            if evidence and not profile:
+                values[0] = ("Detected runner", evidence.title)
+                values[-1] = ("Status", row["compatibility_state"])
+                warning = evidence.message
+                if row.get("reviewable"):
+                    title = "Verify installation"
+                    values[-1] = ("Status", row["compatibility"])
+                    warning = "Studio checks official SHA-256 values automatically. No local files are uploaded."
+                hint = "Version information is unverified. Studio checks the files again on rescan."
+                self.details.setText(f"{evidence.title} · {evidence.source or 'No reliable product evidence'}"
+                                     f"\nExecutable SHA-256 · {row['sha256']}\nNo verified startup or component pairing.")
+            elif row.get("installation_issue"):
+                title = "Retry setup"
+                hint = "Studio needs the original runner files to prepare a private copy with Vise Forge."
+                warning = row["installation_issue"]
+            elif (profile or "").startswith("pascalvodka-"):
+                values[0] = ("Detected runner", release)
+            if row.get("compatibility") and profile:
+                if row.get("runner_update") and not row.get("installation_issue"):
+                    title = "Review update"
+                    status = "Runner update available"
+                values[-1] = ("Status", status)
+                self.details.setText(self.details.text() + "\nCompatibility · " + row["compatibility"])
+        if row and row.get("native_repair") and self.page == SELECT and not conflict:
+            title = "Review and repair" if row.get("native_offer") else "Check again"
+            warning = row["error"]
+        elif native and self.page in (SELECT, READY) and not conflict:
+            hint = "Keep mods enabled when you play." if self.ready else "Connect your game folder."
+        elif row and row.get("native_unavailable") and self.page == SELECT and not conflict:
+            hint = "This installation needs a separate player."
+        if row and self.page == SELECT and profile and not conflict:
+            if row.get("native_offer") and not (native or row.get("native_repair") or row.get("installation_issue")):
+                hint = "Install Vehicle Forge in the mods folder."
+            elif row.get("prepare_original") and not row.get("native_offer") and row.get("support_available"):
+                hint = "This installation needs a separate player."
+            if row.get("required_layered") is not None:
+                hint = f"Separate profile for {version}."
+            if not self.combo.isHidden() and self.combo.currentText().startswith(values[0][1]):
+                values.pop(0)
+        if row and row.get("graphics_action") and row.get("native_offer") and self.page == SELECT and not conflict:
+            hint = row["graphics_action"]
+            if row.get("native_mod"):
+                title = "Repair Direct3D"
+        if row and known and self.page == READY:
+            values.append(("Installation", runner_space.method(row)))
+        if row and profile and self.page in (SELECT, READY):
+            origin = origin_status(row)
+            if origin:
+                values.append(("Origin", origin.partition(" ·")[0]))
+            if row.get("compatibility") == "Experimental" and not row.get("origin_unverified"):
+                values.append(("Compatibility", "Experimental"))
+        if row and row.get("origin_unverified"):
+            message = ("Publisher unverified. Gameplay unconfirmed." if self.page == READY else
+                       "Runner origin unverified. Gameplay unconfirmed.")
+            warning = "\n".join(filter(None, (message, warning)))
+        if row and not conflict and (mod_route or row.get("prepare_original") or row.get("original_vfs")):
+            if self.page in (SELECT, DATA) and not self.choosing_resources:
+                folder = self.requested_folder or self.folder
+                storage = (runner_space.mod_space(row) if mod_route else
+                           runner_space.managed_space(self.home, self.key, folder, row, bound=bool(binding)))
+                self.details.setText(self.details.text() + "\n" + storage)
+                if self.page == DATA and not mod_route and not binding and folder:
+                    amount, _, _ = runner_space.archive_plan(self.home, self.key, folder, row)
+                    if amount:
+                        values.append(("Required space", runner_space.compact(amount)))
+        if row and row.get("native_unavailable"):
+            self.details.setText(self.details.text() + "\n" + row["native_unavailable"])
+        dependency = (row or {}).get("system_dependency", "")
+        self.vc_repair.setVisible(self.page == SELECT and "Visual C++" in dependency)
+        if dependency and self.page == SELECT and not conflict:
+            warning = dependency
+            hint = "Rescan after repairing the runtime."
         self.hint.setText(hint)
+        self.hint.setVisible(bool(hint) and not (self.page == DATA and self.choosing_resources))
         self.progress_panel.setVisible(self.page==PREPARE)
         if self.page==PREPARE:
             self.update_progress()
         self.summary(values)
         self.warning.setText(warning)
         self.warning.setVisible(bool(warning))
-        self.next.setText(title)
+        self.set_next_action(title)
         if self.isVisible():
             QTimer.singleShot(0,self.fit)
 
+    def set_next_action(self, title):
+        self.next.setText(title)
+        choose_folder = self.page == SELECT and (self.key not in self.rows or title == "Choose another folder")
+        self.browse.setVisible(self.page == SELECT and not choose_folder)
+        self.next.setIcon(design.icon("folder" if choose_folder else "chevron-right", design.COLORS["dark"]))
+        self.next.setToolTip("Choose the runner folder. Studio checks for official checksums and prepares "
+                             "Vise Forge for compatible runners." if choose_folder else "")
 
     def needs_export(self):
         return bool(not self.layered and self.requested_folder and self.data_error == EXPORT_REQUIRED
@@ -1072,7 +1522,14 @@ class RunnerSetup(QDialog):
             if self.key not in self.rows:
                 self.browse_folder()
                 return
-            self.browse_folder() if self.next.text()=="Choose another folder" else self.begin_setup()
+            if self.rows[self.key].get("installation_issue"):
+                # Re-read the same installation after a repair. Do not silently switch profiles.
+                self.select(self.key)
+                self.begin_setup()
+            elif self.next.text()=="Choose another folder":
+                self.browse_folder()
+            else:
+                self.begin_setup()
         elif self.page==DATA:
             if self.needs_export():
                 self.choose_manual_xml()
@@ -1142,6 +1599,13 @@ class RunnerSetup(QDialog):
     def prepare_environment(self, *, replace=False):
         from vehicle_runtime import game_environment
         key=self.key
+        if self.rows.get(key, {}).get("native_mod"):
+            from vehicle_runtime import mod_service
+            self.set_busy("Connecting the original game files to the installed mod…")
+            self.worker = Work(self, lambda: mod_service.bind(key, self.preparation_progress.emit))
+            self.worker.finished.connect(self.environment_prepared)
+            self.worker.start()
+            return
         self.set_busy("Checking the game files and required disk space…")
         self.worker=Work(self,lambda:game_environment.plan(self.home,key,replace=replace))
         self.worker.finished.connect(lambda:self.environment_planned(key,replace))
@@ -1156,25 +1620,28 @@ class RunnerSetup(QDialog):
             if worker.error:
                 raise ValueError(worker.error)
             title,destination,required=worker.result
-            import shutil
-            available=shutil.disk_usage(next(p for p in (destination,*destination.parents) if p.is_dir())).free
-            if required>available:
-                raise ValueError(f"Need {required/1024**3:.2f} GiB, only {available/1024**3:.2f} GiB available. Free space at the planned modded environment location or select another workspace.")
-            overlay=self.rows[key].get("startup_archive_overlay",False)
-            storage_note=("Only the private packs.rpf is copied into the workspace. All other game files are read directly from the original directory." if overlay else
-                          "Only packs.rpf is copied. The other files are linked under read protection during play."
-                          if self.rows[key].get("original_vfs") else
-                          "Only packs.rpf is copied. The existing runner uses shared file references on the game volume.")
-            if QMessageBox.question(self,"Prepare modded game environment",
-                    f"Use your authorized original game files at {title.parent}?\n"
-                    f"Modded game environment: {destination}\n"
-                    f"Additional space: {required/1024**3:.2f} GiB. Available: {available/1024**3:.2f} GiB. "
-                    +storage_note+" Existing game files and runner caches are retained.",
-                    QMessageBox.Yes|QMessageBox.Cancel,QMessageBox.Cancel)!=QMessageBox.Yes:
+            available = runner_space.available(destination)
+            if available is None or required > available:
+                free = "unknown" if available is None else runner_space.size(available)
+                raise ValueError(f"Required space  {runner_space.size(required)}\nAvailable space  {free}\n{destination}")
+            prompt = runner_space.archive_prompt(title, destination, required, available, self.rows[key])
+            ask = QMessageBox(self)
+            ask.setTextFormat(Qt.PlainText)
+            ask.setWindowTitle("Game files")
+            ask.setText("Prepare a private game archive?" if required else "Reuse the existing game archive?")
+            volume = destination.anchor or str(destination)
+            ask.setInformativeText(f"Required space on {volume}   {runner_space.compact(required)}"
+                                   if required else "Studio will check the files before use.")
+            ask.setDetailedText(prompt)
+            ask.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+            ask.button(QMessageBox.Yes).setText("Prepare" if required else "Check files")
+            ask.setDefaultButton(QMessageBox.Cancel)
+            if ask.exec() != QMessageBox.Yes:
                 self.continue_preparation("bind",False)
                 return
             self.set_busy("Preparing modded game environment…")
-            self.progress.setToolTip("Copying and verifying the independent private startup archive.")
+            self.progress.setToolTip("Copying and verifying the private game archive." if required else
+                                     "Checking the existing game archive for reuse.")
             self.worker=Work(self,lambda:game_environment.prepare(self.home,key,self.preparation_progress.emit,replace=replace))
             self.worker.finished.connect(self.environment_prepared)
             self.worker.start()
@@ -1214,9 +1681,13 @@ class RunnerSetup(QDialog):
         dialog.setWindowTitle("Resource diagnostics")
         dialog.setText(self.resource_status.text())
         dialog.setDetailedText(self.resource_notes or self.data_error)
+        report=dialog.addButton("Export Diagnostic Report",QMessageBox.ActionRole)
         export=dialog.addButton("Save local diagnostics…",QMessageBox.ActionRole)
         dialog.addButton(QMessageBox.Close)
         dialog.exec()
+        if dialog.clickedButton()==report:
+            from support_report import preview
+            preview(self.studio,details=self.resource_notes or self.data_error,parent=self)
         if dialog.clickedButton()==export:
             try:
                 default=workspace_paths.root(self.home)/"resource-diagnostics.txt"
@@ -1361,12 +1832,12 @@ class RunnerSetup(QDialog):
         else:
             self.resource_result=(self.failure_hint() if self.data_error
                                   else "Resources ready ✓")
-        self.select(self.key)
+        self.select(self.key, current_only=True)
         self.resume_setup()
 
     def refresh_status(self):
         self.folder, self.data_error = self.selected_resources()
-        self.select(self.key)
+        self.select(self.key, current_only=True)
         if self.ready:
             self.complete(*PREPARATION_TASKS)
             self.goto(READY)
@@ -1375,7 +1846,9 @@ class RunnerSetup(QDialog):
         count=len(self.completed_tasks)
         self.progress.setValue(count)
         names=[label for key,label in PREPARATION_TASKS.items() if key in self.completed_tasks]
-        self.completed.setText(f"{count} of {len(PREPARATION_TASKS)} tasks complete or reused.\n"+(" · ".join(names) if names else "No tasks completed yet."))
+        summary = f"{count} of {len(PREPARATION_TASKS)} steps complete"
+        self.completed.setText(summary)
+        self.completed.setToolTip("\n".join(names))
 
     def complete(self, *tasks):
         self.completed_tasks.update(tasks)
@@ -1387,7 +1860,8 @@ class RunnerSetup(QDialog):
     def set_busy(self, message):
         self.progress_panel.setVisible(bool(message) or self.page==PREPARE)
         self.scroll.widget().setEnabled(not message)
-        for control in (self.skip,self.next,self.finish,self.back,self.change,self.active,self.shortcut):
+        self.active.setEnabled(not message and getattr(self, 'can_activate', False))
+        for control in (self.skip,self.next,self.finish,self.back,self.change,self.shortcut,self.choose_exe):
             control.setEnabled(not message)
         if message:
             self.show_operation(message)
@@ -1416,7 +1890,8 @@ class RunnerSetup(QDialog):
                     QStandardPaths.writableLocation(QStandardPaths.DesktopLocation))
         if not folder:
             return
-        self.set_busy("Checking this installation and creating the Play shortcut…")
+        self.link_result.hide()
+        self.set_busy("Saving Play shortcut…")
         self.worker = Work(self, lambda: save_play_shortcut(key, Path(folder)))
         self.worker.finished.connect(self.shortcut_finished)
         self.worker.start()
@@ -1428,9 +1903,9 @@ class RunnerSetup(QDialog):
         if worker.error:
             QMessageBox.warning(self, "Play shortcut", str(worker.error).splitlines()[0])
         else:
-            QMessageBox.information(self, "Play shortcut saved",
-                f"{worker.result}\n\nDouble-click to play with Studio closed. Keep the extracted folder. "
-                "Delete the shortcut to remove it. Your launcher is unchanged.")
+            self.link_result.setToolTip(f"{worker.result}\nKeep the Studio folder to use this shortcut.")
+            self.link_result.show()
+            self.link_result_timer.start(5500)
 
     def manage(self, action):
         key=self.key
@@ -1452,7 +1927,12 @@ class RunnerSetup(QDialog):
                 dialog.setWindowTitle("Runner diagnostics")
                 dialog.setText("Technical compatibility information for the selected runner.")
                 dialog.setDetailedText(runners.diagnostics(key))
+                report=dialog.addButton("Export Diagnostic Report",QMessageBox.ActionRole)
+                dialog.addButton(QMessageBox.Close)
                 dialog.exec()
+                if dialog.clickedButton()==report:
+                    from support_report import preview
+                    preview(self.studio,details=dialog.detailedText(),parent=self)
             elif action=="finish":
                 actual=runners.inspect(key)
                 conflict = runners.target_error(self.manual,actual)
@@ -1482,7 +1962,11 @@ class RunnerSetup(QDialog):
             QMessageBox.warning(self,"Integration could not finish",worker.error)
             return
         self.refresh_status()
-        if action=="prepare" and self.preparation_chain:
+        if action == "remove_mod":
+            self.auto_pending = self.preparation_chain = False
+            self.goto(SELECT)
+            self.show_operation("Integration removed. Projects and vehicle packages retained.")
+        elif action=="prepare" and self.preparation_chain:
             self.continue_preparation("repair")
         else:
             self.show_operation(str(worker.result))

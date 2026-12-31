@@ -5,16 +5,58 @@ from reference_fragment import ReferenceFragment
 from native_preflight import verify_pose
 
 def texture_name_hash(f, obj):
-    """The object points into its own name record at +16. The u32 key is at +8."""
+    """Resolve the typed name prefix, including a split at a 64 KiB page boundary."""
     link = f.ptr(obj+48)
-    if (link < 16 or link+16 > len(f.v) or f.ptr(link) != link-11
-            or struct.unpack_from("<Q", f.v, link-16)[0] != 6):
+    if link < 16 or link+16 > len(f.v):
         raise ValueError("Invalid native texture name record")
-    return struct.unpack_from("<I", f.v, link-8)[0]
+    start = f.ptr(link)-5
+    # The 16-byte name and its reference normally occupy adjacent slots.
+    # A full page can end immediately after the prefix. In that case the
+    # next allocation is elsewhere and only the reference links the pair.
+    if (start<0 or start+16>len(f.v) or struct.unpack_from("<Q",f.v,start)[0]!=6
+            or (start!=link-16 and (start%65536!=65520 or link<=start or link%16
+                                     or not struct.unpack_from("<Q",f.v,link+8)[0]))):
+        raise ValueError("Invalid native texture name record")
+    return struct.unpack_from("<I",f.v,start+8)[0]
 
 
-def extract(path, *, _legacy_texture_filter=False):
-    f = ReferenceFragment(path)
+def wheel_mounts(fragment, bones):
+    """Resolve each render pivot through the native joint -> child -> shape link.
+
+    Steering and suspension can offset a tyre collider from its render pivot.
+    Keep the authored separation. The collider need not follow its brake or
+    the preceding corner in the composite array.
+    """
+    from physics_pose import _physical_parts, _box
+    from wheel_topology import from_skeleton
+    wanted = {"wheel_"+corner for corner in from_skeleton(bones)}
+    wheels = [b for b in bones if b["name"] in wanted]
+    _,_,transforms,shapes,groups = _physical_parts(fragment,bones)
+    result = []
+    for bone in wheels:
+        name = bone["name"]
+        children = groups.get(name,{}).get("children",[])
+        if len(children)!=1:
+            raise ValueError(f"{name} requires one verified collision child")
+        i, = children
+        matrix = transforms[i].astype(float)
+        basis = matrix[:3]
+        if (fragment.v[shapes[i]+16]!=8 or not np.isfinite(matrix).all()
+                or not np.allclose(basis@basis.T, np.eye(3), atol=1e-4, rtol=0)):
+            raise ValueError(f"Invalid native wheel shape or frame for {name}")
+        low,high = _box(fragment,shapes[i])
+        offset = np.asarray(bone["pivot"])-matrix[3]
+        local = offset@basis.T
+        if not (np.all(low<=local) and np.all(local<=high)):
+            raise ValueError(f"{name} pivot outside its wheel shape")
+        # Preserve the exact serialized centre on coincident legacy sockets.
+        centre = matrix[3].tolist() if np.max(np.abs(offset))<=1e-5 else list(bone["pivot"])
+        result.append(dict(bone=name,centre=centre))
+    return result
+
+
+def skeleton(f):
+    """Read the authenticated hierarchy independently of vehicle type."""
     data = f.v
     def read(fmt, pos):
         return struct.unpack_from("<"+fmt, data, pos)
@@ -29,7 +71,6 @@ def extract(path, *, _legacy_texture_filter=False):
     world = np.tile(np.eye(4,dtype=np.float32),(count,1,1))
     world[:,:,:3] = local
     bones = []
-    wheels = []
     for j,parent in enumerate(parents):
         pos = start+80*j
         loc = f.ptr(pos+48)
@@ -43,28 +84,16 @@ def extract(path, *, _legacy_texture_filter=False):
         bones.append(dict(name=name,index=j,parent=parent if j else None,
                           translation=read("3f",pos+16),pivot=pivot,
                           bind_matrix=world[j].flatten().tolist()))
-        if name in {"wheel_lf","wheel_rf","wheel_lr","wheel_rr"}:
-            wheels.append(dict(bone=name,centre=pivot))
-    if len({w["bone"] for w in wheels})!=4:
-        raise ValueError("Expected four reference wheel joints")
-    # Each wheel shares a pair of transforms with its brake. Disambiguate
-    # repeated body transforms by matching the entire four-wheel sequence.
-    rows = np.frombuffer(data, "<f4").reshape(-1,4)[:,:3]
-    coords = np.array([w["centre"] for w in wheels])
-    # Accumulated float32 parent transforms can differ from the serialized
-    # wheel centres by up to 10 micrometres. Keep the strict match first.
-    for tolerance in (2e-6, 1e-5):
-        candidates = np.flatnonzero(np.all(np.isclose(rows,coords[0],rtol=0,atol=tolerance),axis=1))
-        candidates = [i for i in candidates if i>=3 and i+24<len(rows)
-                      and np.allclose(rows[i:i+25:8],coords,rtol=0,atol=tolerance)
-                      and all(np.allclose(rows[k-3:k] @ rows[k-3:k].T,np.eye(3),atol=1e-4)
-                              for k in range(i,i+25,8))]
-        if candidates:
-            break
-    if len(candidates)!=1:
-        raise ValueError("Incompatible reference wheel transform layout")
-    for j,wheel in enumerate(wheels):
-        wheel["centre"] = rows[candidates[0]+j*8].tolist()
+    return bones
+
+
+def extract(path, *, _legacy_texture_filter=False):
+    f = ReferenceFragment(path)
+    data = f.v
+    def read(fmt, pos):
+        return struct.unpack_from("<"+fmt, data, pos)
+    bones = skeleton(f)
+    wheels = wheel_mounts(f, bones)
     shaders = []
     table = f.ptr(f.group+16)
     size, capacity = read("HH", f.group+24)
@@ -94,8 +123,15 @@ def extract(path, *, _legacy_texture_filter=False):
                                       count=desc>>22,hash=f"{key:08x}"))
         shaders.append(dict(record_off=record,name_hash=f"{read('I',record)[0]:08x}",
                             textures=textures,constants=constants))
-    return dict(schema=1,source_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
-                drawable=dict(skeleton=bones,shaders=shaders),wheel_mounts=wheels)
+    from wheel_topology import PRIMARY
+    # The body fitting transformation uses the four main contact centres.
+    # Preserve the remaining sockets separately. They do not move independently.
+    main = [m for m in wheels if m["bone"][6:] in PRIMARY]
+    result = dict(schema=1,source_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                  drawable=dict(skeleton=bones,shaders=shaders),wheel_mounts=main)
+    if len(wheels)!=len(main):
+        result["extra_wheel_mounts"]=[m for m in wheels if m not in main]
+    return result
 
 import json
 import tempfile
@@ -389,6 +425,10 @@ def reference(name="phoenix.zft"):
     obj = json.loads(settings().read_text(encoding="utf8"))
     if obj.get("schema")!=1 or obj.get("build")!="1.0.2.1":
         raise ValueError("Unsupported reference schema. Prepare references again.")
+    from donor_profiles import TIERS, PINS
+    if not any(name==d+t+".zft" for d in PINS for t in TIERS):
+        from donor_workspace import reference as selected_reference
+        return selected_reference(name)
     if name not in obj["records"]:
         raise ValueError(f"Missing local reference {name}. Select its donor in Studio or scan and prepare again.")
     path = Path(obj["source"])/name
@@ -407,6 +447,11 @@ def ensure_donor(donor):
     from donor_profiles import TIERS, require, info_path
     from game_resources import read
     if require(donor)=="phoenix":
+        return
+    from donor_profiles import PINS
+    if donor not in PINS:
+        from donor_workspace import ensure
+        ensure(donor)
         return
     index_path=settings()
     if not index_path.is_file():

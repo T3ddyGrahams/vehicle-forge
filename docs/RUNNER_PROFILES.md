@@ -1,15 +1,29 @@
 # Runner selection and local compatibility
 
+## Connect an existing installation
+
+Select the installed runner folder, including an installation maintained by a launcher. Studio inspects candidate programs without starting them. If several programs qualify, choose the one you use. Keep the installation available for future checks. You can discard the installer archive.
+
+Studio compares known file inventories and small publisher records where available. A digest for a ZIP alone cannot identify the files on disk. A matching local archive can supply optional evidence. Automatic verification never downloads a runner ZIP or executable. A local manifest can reveal a problem but cannot certify its own publisher.
+
+When Studio cannot verify the publisher, check the selected folder and choose **Trust & Install** only if you trust this installation. **Cancel** leaves the mod uninstalled. **Trusted locally** records a decision about this installation. Studio still warns that gameplay is unconfirmed. A confirmed mismatch or missing required file blocks the connection.
+
+A build with a verified streaming adapter prefers the runner's **Mods folder** when its loader and file layout support it. **Required space** includes the setup reserve. Expand **More options** to switch methods where supported. **Technical details** shows the exact destination, file sizes and checksums. This route reads the installed game archive in place. Enable mods when using the runner's Play button. Existing managed profiles keep the [separate game view](ORIGINAL_RUNNERS.md) and can reuse a previous private archive. The separate player is also available for compatible originals when a direct setup is unavailable or unsuitable.
+
 ## Original runners in the source candidate
 
 | Installation | Folder recognized | Managed add-on startup |
 | --- | --- | --- |
 | VODKA 0.9.0 | Yes, with or without the installer lock | [Six-car gameplay verified](ORIGINAL_RUNNERS.md#evidence-and-limits) on a hardlink-capable game volume |
 | LARP More Better 0.8.1 | Yes, root or bin | [Six-car gameplay verified](ORIGINAL_RUNNERS.md#evidence-and-limits) for standard larp.exe, including setup without an existing lmb.toml. The Zen variant is outside this scope. |
+| Darner 2026.12.26.01 | Original single-file launcher | Native startup, 34 changes applied and 55 resources registered in the comparison run. Spawning, entry and red versus blue paint confirmed. See [Darner](#darner-and-runner-updates). |
+| Darner 2026.12.25.01 | Original single-file launcher | Private setup and offline migration to 2026.12.26.01 tested with the installed package unchanged. |
+| LMB 0.9.1 Moonshot | Native setup layout identified | Unsupported. The native direct launch needs a different runtime contract. |
 | VODKA 0.8.1 | Reviewed original hash | Earlier gameplay used an adapted build |
-| PascalVODKA | Version dependent | Experimental |
+| PascalVODKA 0.9.10 | Local evaluation executable and matching build report detected | Experimental. Existing approved ABI-1 pairs are rechecked. Stock automatic preparation and gameplay are unverified. |
+| PascalVODKA 0.9.14 and newer | Launcher update and nested layouts tested with synthetic fixtures only | No reviewed stock fingerprint or verified game startup. A real installation and hardware check remain outstanding. |
 
-Studio uses a separate, byte-identical copy with [pre-staged game files](ORIGINAL_RUNNERS.md). Both original programs reached native gameplay with Vise Forge, 327 unchanged definitions, six independent additions and 30 registered resources. No adapted runner, source repository, XML export, compiler or Startup ABI-1 is required.
+The managed setup in the table uses a separate, byte-identical copy with [pre-staged game files](ORIGINAL_RUNNERS.md). VODKA 0.9.0 and standard LMB 0.8.1 reached native gameplay with Vise Forge, 327 unchanged definitions, six independent additions and 30 registered resources. No adapted runner, source repository, XML export, compiler or Startup ABI-1 is required.
 
 Official VISE 0.9.7 remains a [separate fallback](GETTING_STARTED.md#choose-a-vise-version) with authorized startup data. Profiles from the failed official VISE 0.9.10 experiment remain blocked. Reselect the original installation to prepare Vise Forge.
 
@@ -17,9 +31,41 @@ Keep existing installations. All evidence below is scoped to the stated profiles
 
 [Setup](QUICK_START.md#3-configure-the-runner) · [Play and recovery](PERSISTENT_PLAY.md) · [Developer diagnostics](BUILD.md#optional-developer-diagnostics)
 
+## Recognition and compatibility
+
+Folder scanning checks x64 Windows images in nested installations. Studio can display a family and a version using product metadata, launcher details, installation files or a matching local report, even for an unlisted version. A launcher version can differ from the engine version. Advanced options show the evidence. Studio reads this information locally without executing a candidate or contacting its repository.
+
+The status distinguishes gameplay-validated configurations, compatible but gameplay-unverified pairings, experimental forks, recognized installations without a compatible setup, and unknown executables. An installation hint alone only allows saving a location. A launch still requires verified host and runtime files, the correct startup contract and a matching integration. Selecting or rescanning an updated original rechecks its identity. A changed original cannot inherit its old managed binding.
+
+The 15 PascalVODKA source revisions below cover 0.7.8, 0.8.0–0.8.2 and 0.9.0–0.9.10. These identify historical source inputs. Stock Pascal graphics files, including its mesh emulation path, need separate runtime verification before automatic preparation. Neither the VODKA 0.9.0 fingerprint nor a launcher version supplies this verification.
+
+| Status | Meaning |
+| --- | --- |
+| Verified | This exact runner release has successful native integration and gameplay evidence. The selected game build and local pairing still need their own checks. |
+| Compatible | The trusted release satisfies the supported interface and installation checks. Gameplay may remain untested. |
+| Experimental | Studio recognizes the family but has incomplete evidence. Only separately approved paths can run. |
+| Unsupported | A required capability is missing or incompatible. Diagnostics identify the problem. |
+| Untrusted | The program awaits an integrity check. Missing publisher information can lead to an explicit local trust decision. A confirmed mismatch blocks setup. |
+
+### Original LMB setup and updates
+
+Choose the installation root or the folder containing the standard `larp.exe`. This includes `%LOCALAPPDATA%\larp-more-better\bin`. Studio can start without an existing `lmb.toml`. A user preset inside the installation used to change the hash of the whole runtime inventory. A failed check could then send the user to the older adapter workflow.
+
+For pinned LMB 0.8.1 and VODKA 0.9.0, Studio verifies a list of original paths and SHA-256 values against the existing release digest. Only verified inputs enter the private player. Custom files stay in the source installation. The private copy still undergoes a complete inventory check. Restore a missing or changed file from the same original distribution and choose **Retry setup**. A different executable needs its own verification.
+
+The [LMB 0.9.1 release](https://github.com/larp-more-better/larp-more-better/releases/tag/v0.9.1) includes a separate native setup path. The [launcher selection](https://github.com/larp-more-better/larp-more-better/blob/v0.9.1/launcher/apps/larp-launcher/src/discover.rs) distinguishes hosted migration from native direct launch. The [launch plan](https://github.com/larp-more-better/larp-more-better/blob/v0.9.1/launcher/apps/larp-launcher/src/launch.rs) uses a converted title, runtime and texture packs for the direct path. Standard hosted installations use the runner command with a title argument. The common settings and cache names alone do not establish a compatible Vise Forge startup reader, title identity, component location or resource mount. Studio leaves the Moonshot path unavailable pending a verified direct-launch integration. Keep a separate supported hosted installation for now.
+
+### Darner and runner updates
+
+Choose the folder containing the original [Darner launcher](https://git.gtahub.st/TrustNo1/Darner/releases). Studio reads game location hints, F1 folder preferences and graphics settings. The private player starts its own native process with the six verified Vise Forge files in `native`. Studio can seed a fresh private session from the main save and its paired data. Other accounts, queued imports and third-party mods stay outside this copy. Darner retains control of graphics preparation. Keep the private session to reuse its cache.
+
+On title 1.0.2.1 the December 26 build reached the game with 327 byte-identical stock definitions and six independent additions. The December 25 build passed preparation. [Reviewed hashes](ORIGINAL_RUNNERS.md) identify these original programs. A new release does not inherit gameplay evidence.
+
+After a launcher update, close the game. Selecting the installation or starting a job rechecks the original. A changed program, file inventory, component set or destination cannot inherit a different approval. The mods-folder path checks ownership of the previous installation and re-evaluates the loader before any change. Studio keeps the same vehicle library. The separate player uses its own transactional update and retains compatible session data. If a check fails, restore a complete trusted installation and retry. Never copy approval records.
+
 ## Select an existing installation
 
-Close the game. In **Runner setup**, select the VODKA 0.9.0 folder with `vodka.exe` or the LARP More Better 0.8.1 folder containing `bin`. Selecting `bin` also works. Use **Check and prepare** for a saved original. Keep this folder available. A changed executable or missing drive blocks use of the old binding. Reselect the verified installation or work offline.
+Close the game. In **Runner setup**, select the outer Darner folder, the VODKA 0.9.0 folder with `vodka.exe` or the LARP More Better 0.8.1 folder containing `bin`. Selecting `bin` also works. Use **Check and prepare** for a saved original. Keep this folder available. A changed executable or missing drive blocks use of the old binding. Reselect the verified installation or work offline.
 
 ## Player availability
 
@@ -77,7 +123,7 @@ The source ZIP excludes private players, launchers, VISE and game files. An appr
 
 ## Player files
 
-The default Vise Forge 0.9.10-forge.1 has its own [archive, source and component pins](../vehicle_runtime/player.py). The hashes below apply to the **official 0.9.7 fallback**.
+The default Vise Forge 0.9.10-forge.19 has its own [archive, source and component pins](../vehicle_runtime/player.py). The hashes below apply to the **official 0.9.7 fallback**.
 
 For **both** hosts using that fallback, selecting the folder checks the local pairing and existing files. Confirm the exact pairing when asked. Studio reuses a complete set or verified cache, or obtains [the original VISE 0.9.7 Windows x64 bundle](https://github.com/letilav0/VISE/releases/tag/v0.9.7). The sole asset is `VISE-Runner-Bundle-0.9.7-windows-x64.zip`, 16,076,139 bytes. Its SHA-256 matches the release API and upstream checksum list.
 
@@ -211,4 +257,4 @@ Earlier launcher tests and the LMB fixed-path limitation are recorded in [Persis
 | LMB 0.8.1 with TLS delta | Same generic release | `001607591f83436dbbb497c1831f48f20efdc9ea455e2f2ddeb1182777dfe581` |
 | LMB 0.8.1 Zen 5 | `cde07a26fa27976267251d26699509898adb6dcdcd6ea228aff314637f8909b7` | Detection only. |
 
-Only the two hashes listed at the top are eligible for new player setup. Historical fork and diagnostic observations do not transfer to the six-file set.
+The historical table covers the original two families. Current eligibility also includes [verified release data and interface checks](#darner-and-runner-updates). Historical fork and diagnostic observations do not transfer to the six-file set.

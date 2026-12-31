@@ -192,6 +192,7 @@ class WheelOrientation(unittest.TestCase):
                     np.testing.assert_allclose(pts,item[0],atol=1e-4)
             raw = ResourcePacker.stored_vehicle_fragment(fragment.v,fragment.p)
             inspect_fragment(raw,wheel_source="imported",components={"rims","calipers"})
+            inspect_fragment(raw,meshlet_revision=0)  # Legacy package, correct GPU data.
             # Flip only the shader's independent joint stride flag. The
             # declaration, ownership records and section masks remain valid.
             model = fragment.ptr(fragment.ptr(fragment.ptr(fragment.draw+80)))
@@ -202,3 +203,5 @@ class WheelOrientation(unittest.TestCase):
             broken = ResourcePacker.stored_vehicle_fragment(fragment.v,fragment.p)
             with self.assertRaisesRegex(ValueError,"Meshlet joint stride"):
                 inspect_fragment(broken,meshlet_revision=1)
+            with self.assertRaisesRegex(ValueError,"Compile & Install"):
+                inspect_fragment(broken,meshlet_revision=0)

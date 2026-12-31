@@ -147,9 +147,9 @@ def assignments(doc, config, instances):
     return result
 
 
-def section_owners(sections, count):
+def section_owners(sections, count, roles=JOINTS):
     """Read a tier's declared source ownership independently of its vertex IDs."""
-    if not isinstance(sections, dict) or not sections or sections.keys() - JOINTS.keys():
+    if not isinstance(sections, dict) or not sections or sections.keys() - roles.keys():
         raise ValueError("Invalid panel section map")
     owners = {}
     for role, indices in sections.items():
@@ -169,7 +169,9 @@ def alignment(role, pivot, boxes):
     if not all(map(math.isfinite, (*lo, *hi, *pivot))) or hi[1] <= lo[1]:
         raise ValueError(f"{role} has invalid fitted panel bounds")
     x = (lo[0]+hi[0])/2
-    if (role == "door_left" and x >= 0) or (role == "door_right" and x <= 0):
+    if role in ("front_bumper","rear_bumper"):
+        return 0., 0.
+    if (role.startswith("door_left") and x >= 0) or (role.startswith("door_right") and x <= 0):
         raise ValueError(f"{role} is on the wrong side of the vehicle")
     # Doors and trunk hinge at the front. The hood hinges at the rear.
     edge, free = (lo[1], hi[1]) if role == "hood" else (hi[1], lo[1])

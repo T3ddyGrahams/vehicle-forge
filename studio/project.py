@@ -119,15 +119,14 @@ def detect_wheels(doc):
     return dict(wheels=roots,orientation=[0,0,0,1] if width>0 else [0,1,0,0])
 
 
-def new(src, *, document=None):
-    name=re.sub("[^a-z0-9_]+","_",src.stem.lower())
-    p=dict(schema=1,source=str(src),name=src.stem,manufacturer="",model=name,
+def new(src, *, document=None, source_model=None):
+    p=dict(schema=1,source=str(src),name=src.stem,manufacturer="",
                 category="Sports",author="",license="",version="1.0.0",description="",
                 template="phoenix",config=dict(orientation=[0,0,0,1],wheels={},wheel_source="native",
                 material_overrides={}),fit={})
 
     doc=document if document is not None else read_geometry_source(src)[0]
-    values,p["identityOrigins"]=identity.detect(doc,src)
+    values,p["identityOrigins"]=identity.detect(doc,src,source_model=source_model)
     p.update(values)
     identity.migrate(p)
     return p
@@ -139,13 +138,17 @@ class WheelConfigurationError(ValueError):
 def preflight(p, *, retry=False, source_only=False):
     """One bounded repair pass on a copy. Manual projects never change implicitly."""
     import copy
-    from fit_scene import auto_fit
+    from fit_scene import auto_fit, upgrade_automatic_hubs
     candidate=copy.deepcopy(p)
     cfg=candidate["config"]
     mode=cfg.get("import_mode","auto")
     if mode not in ("auto","compatibility","manual"):
         raise ValueError("Choose Automatic, Compatibility or Manual mode.")
     notes=[]
+    if not retry and mode!="manual" and cfg.get("wheel_source")=="native" and (
+            cfg.get("anchor_only") or len({w.get("node") for w in cfg.get("wheels",{}).values()})<len(cfg.get("wheels",{}))):
+        if upgrade_automatic_hubs(*read_geometry_source(Path(p["source"])),cfg):
+            notes.append("Recovered wheel anchors from the verified source assembly.")
     if mode=="compatibility":
         cfg["wheel_source"]="native"
         cfg["uniform_fit"]=True
@@ -184,15 +187,41 @@ def validate(p, *, source_only=False):
     if any(any(c in str(p.get(k,"")) for c in "\t\r\n\0") for k in ("name","manufacturer","modelName","variant")):
         raise ValueError("Vehicle names must be single-line text.")
     model=p["model"]
-    if not re.fullmatch("[a-z][a-z0-9_]{1,47}",model) or model in {"con","prn","aux","nul","phoenix","deviant","schafter3","italirsx"} or re.fullmatch("(com|lpt)[0-9]",model):
+    if not identity.valid_model_id(model):
         raise ValueError("Choose a unique lower-case ID, starting with a letter, 2–48 characters.")
     if not p["name"].strip() or not re.fullmatch(r"\d+\.\d+\.\d+",p["version"]):
         raise ValueError("Provide a display name and version x.y.z")
-    if p["schema"]!=1 or p["template"] not in ("phoenix","deviant","schafter3","italirsx"):raise ValueError("Unsupported template or project version")
+    from donor_profiles import PINS, supported
+    if p["schema"]!=1 or not supported(p["template"]):
+        raise ValueError("Unsupported template or project version")
     donor=p["template"]
     if p["config"].get("donor","phoenix")!=donor:
         raise ValueError("Project and geometry donors disagree")
+    from articulation import options as motion_options
+    motion = motion_options(p["config"])
+    from occupant_rig import options as cabin_options
+    cabin_options(p["config"])
     retain=p["config"].get("retain_donor_windows",False)
+    if (retain or motion.get("mode") == "legacy") and any(motion.get(k) for k in ("parts", "pivots", "colliders")):
+        raise ValueError("Choose automatic or manual panel fitting before assigning source components.")
+    if "donorSelection" in p:
+        from donor_sources import VERSION
+        from donor_profiles import fingerprint
+        from donor_support import wheel_modes
+        selected = p["donorSelection"]
+        if (not isinstance(selected, dict) or selected.get("mode") not in ("manual","auto")
+                or selected.get("id") != donor or selected.get("build") != VERSION
+                or selected.get("fingerprint") != fingerprint(donor)):
+            raise ValueError("Donor references changed. Review the donor selection.")
+        from donor_profiles import requested_wheels
+        if requested_wheels(p["config"]) not in wheel_modes(donor):
+            raise ValueError("Wheel source not qualified for this donor. Compare donors or choose Donor Wheels.")
+    if donor not in PINS:
+        from donor_support import evidence
+        if retain or p["fit"].get("private_handling_info") is not True:
+            raise ValueError("Use source glass and private handling with this donor")
+        if (p["config"].get("wheel_source")!="native" and evidence(donor)["mounts"]!=4):
+            raise ValueError("This donor requires Donor Wheels to retain all axles and paired tyres")
     if type(retain) is not bool:
         raise ValueError("Invalid window mode")
     if retain:
@@ -230,7 +259,12 @@ def validate(p, *, source_only=False):
     if type(p["fit"].get("private_handling_info",False)) is not bool:
         raise ValueError("Invalid handling profile mode")
     import handling_catalog
-    handling_catalog.validate(p["fit"].get("handling_overrides",{}),p["fit"].get("private_handling_info",False),donor=donor)
+    from engine_audio import choice as select_audio
+    select_audio(p["fit"],verify=not source_only)
+    from engine_sound.settings import request
+    request(model,p["config"])
+    from drive_profiles import choice as select_drive
+    handling_catalog.validate(p["fit"].get("handling_overrides",{}),p["fit"].get("private_handling_info",False),donor=select_drive(p["fit"],donor))
     h=model_hash(model)
     if not source_only or has_index(HOME):
         from reference_data import stock_ids
@@ -248,9 +282,12 @@ def validate(p, *, source_only=False):
     if doc.get("_skipped_guides") and build_events.on_stage:
         print("Warning: skipped point/line primitives without vehicle surfaces:",doc["_skipped_guides"])
     cfg=p["config"]
+    from material_edits import apply
+    source_doc=doc
+    doc=apply(source_doc,cfg)
     if cfg.get("lighting"):
         from light_assignments import resolve
-        resolve(doc,blob,cfg)
+        resolve(doc,blob,cfg,source_doc=source_doc)
     rows=plan(doc,cfg["material_overrides"])
     if not rows:raise ValueError("Assign materials to the source before building")
     from glb_geometry import validate_surfaces
@@ -295,7 +332,9 @@ def export(p,dest):
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         pending=Path(tmp)/"pending.zip"
         with zipfile.ZipFile(pending,"w",zipfile.ZIP_DEFLATED) as z:
-            z.writestr("vehicle.json",json.dumps(dict(p,source="assets/"+src.name)))
+            from material_exchange import store
+            payload=dict(p,source="assets/"+src.name,config=store(p["config"],z))
+            z.writestr("vehicle.json",json.dumps(payload))
             for key,f in files.items():
                 z.write(f,"assets/"+key)
         from package_security import check_members
@@ -319,6 +358,8 @@ def unpack(src):
                 with z.open(key) as r,dst.open("xb") as w:shutil.copyfileobj(r,w)
             path=root/"vehicle.json"
             p=load(path)
+            from material_exchange import restore
+            restore(p.get("config",{}),root)
             from glb_geometry import safe_asset
             source=safe_asset(root,p["source"])
             if not source.is_relative_to(root/"assets") or source.suffix.lower() not in (".glb",".gltf"):raise ValueError("Invalid vehicle source")
@@ -333,9 +374,25 @@ def validate_with_output(p, *, source_only=False):
     candidate,rows,notes=preflight(p, source_only=source_only)
     for note in notes:print(note,flush=True)
     if build_events.on_stage:
+        from collections import Counter
+        from surface_response import NATIVE_APPROXIMATIONS
+        approximations=Counter()
+        missing=Counter()
         for row in rows:
-            if row["notes"]:
-                print("Warning:", row.get("name", ""), row["notes"], flush=True)
+            other=[]
+            for note in row["notes"]:
+                if note in NATIVE_APPROXIMATIONS:
+                    approximations[note]+=1
+                elif note.startswith("Missing source specular texture "):
+                    missing[note]+=1
+                else:
+                    other.append(note)
+            if other:
+                print("Warning:", row.get("name", ""), other, flush=True)
+        for note,count in approximations.items():
+            print("Native material limits:",note,f"({count} material slots)",flush=True)
+        for note,count in missing.items():
+            print("Warning:",note,f"({count} material slots)",flush=True)
     return candidate,rows
 
 def native_build_inputs(donor="phoenix", *, retained=False):
@@ -399,7 +456,7 @@ def _compile_native(p, paths, tmp, raw):
     try:
         sys.argv=["import",str(src),str(raw),"--config",str(tmp/"config.json"),"--model-id",model,
                   "--base-color-tools",paths["tools"]]
-        import_reference_vehicle.main(vehicle=p)
+        import_reference_vehicle.main(vehicle=p,paths=paths)
     finally:sys.argv=saved
     build_events.stage("Metadata generation")
     if not build_events.on_stage: print("80  Linking local reference metadata",flush=True)
@@ -409,7 +466,7 @@ def _compile_native(p, paths, tmp, raw):
     envelope=check_package(tmp/"native",model,wheel_source=p["config"].get("wheel_source"))
     if envelope:
         from collision_fit import describe
-        print("Inherited collision · static drawable bounds only. Verify contacts in game.")
+        print("Inherited collision · static estimate including native tyres where available. Verify contacts in game.")
         for tier, offsets in envelope.items():
             print(tier, describe(offsets))
     # Keep the diagnostic reports and pose inputs, not a second set of LODs
@@ -452,6 +509,12 @@ def finish(p,raw,out):
     out.mkdir()
     for key,v in files.items():(out/key).write_bytes(v)
     (out/"startup.body").write_bytes(body)
+    from engine_sound.settings import request
+    sound=request(p["model"],p["config"])
+    if sound is not None:
+        manifest["engineSound"]=sound
+        from engine_sound.settings import gameplay_note
+        print("Engine synthesis saved. "+gameplay_note(),flush=True)
     manifest["identity"]={k:p[k] for k in ("name","manufacturer","category","author","license","version","description")}
     manifest["identity"].update({k:p.get(k,"") for k in ("modelName","modelYear","variant")})
     from identity_text import labels,candidate

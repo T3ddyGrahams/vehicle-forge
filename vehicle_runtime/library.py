@@ -81,13 +81,21 @@ def check_build(path):
     from donor_profiles import package_profile
     donor=package_profile(item)
     import handling_catalog
-    handling_catalog.validate(item.get("handlingOverrides",{}),item.get("privateHandlingInfo",False),donor=donor)
+    from drive_profiles import choice as select_drive
+    from engine_audio import choice as select_audio
+    select_audio(item,manifest=True)
+    drive=select_drive(item,donor,manifest=True)
+    handling_catalog.validate(item.get("handlingOverrides",{}),item.get("privateHandlingInfo",False),donor=drive)
     if "labelVersion" in item:
         verified_labels(item)
     model=item["modelId"]
     if not re.fullmatch("[a-z][a-z0-9_]{1,47}",model) or model_hash(model)!=item["modelHash"]:
         raise ValueError("Invalid native identity")
     expected={model+s for s in (".zft","_hi.zft","_mid.zft","_vehicleinfostr.zmt")}
+    if "handlingOwner" in item:
+        from handling_info import owner_id
+        if item.get("privateHandlingInfo") is not True or item["handlingOwner"]!=f"{owner_id(model):016x}":
+            raise ValueError("Wrong private handling owner")
     if ("handlingRevision" in item and (type(item["handlingRevision"]) is not int
             or item["handlingRevision"]!=2 or item.get("privateHandlingInfo") is not True)):
         raise ValueError("Invalid handling profile revision")
@@ -135,8 +143,13 @@ def _restore_interrupted(base, model, prior, target, displaced, current):
 
 def discover(base=None):
     base=base or HOME
+    yield from installed_rows(installation_folder(base))
+
+
+def installed_rows(store):
+    """The same identity and resource checks also apply before publishing a moved store."""
     hashes=set()
-    for path in installation_folder(base).glob("*/package.json"):
+    for path in store.glob("*/package.json"):
         if path.parent.name.startswith("."):continue
         row=check_build(path.parent)
         if path.parent.name!=row["modelId"]:raise ValueError("Invalid installation folder")
@@ -258,6 +271,10 @@ def publish(model,source=None,base=None,*,reviewed=None):
                 if not (target/"package.json").is_file():
                     raise ValueError("Unrecognized installation folder. Keep its files and check the library.")
                 existing=check_build(target)
+                if source is None and reviewed is not None:
+                    from .package_status import revision
+                    if reviewed.get(model) != revision(existing):
+                        raise ValueError("Installed vehicle changed. Review it again.")
                 if existing["modelId"]!=model:
                     raise ValueError("Invalid installation folder. Check the vehicle identity.")
                 package_inventory(target,existing)
@@ -272,9 +289,7 @@ def publish(model,source=None,base=None,*,reviewed=None):
             if existing is not None:
                 _retire(backup,existing)
 
-def refresh(base=None):
-    base=base or HOME
-    rows=list(discover(base))
+def index_contents(rows):
     catalog = [dict(model=row["modelId"],hash=row["modelHash"],
                     name=row["identity"]["name"],version=row["identity"]["version"])
                for row in rows]
@@ -283,6 +298,13 @@ def refresh(base=None):
         meta=row["identity"]
         name=display_name(meta)
         records.append(row["modelId"]+"\t"+row["modelHash"]+"\t"+name[:100]+"\n")
+    return catalog, "".join(records)
+
+
+def refresh(base=None):
+    base=base or HOME
+    rows=list(discover(base))
+    catalog, records = index_contents(rows)
     from .package_storage import runtime_data
     output=runtime_data(base)
     for folder in reversed((output,*output.parents)):
@@ -299,7 +321,7 @@ def refresh(base=None):
         staged_catalog = pending/"catalog.json"
         staged_index = pending/"addons.tsv"
         save(staged_catalog, catalog)
-        staged_index.write_text("".join(records),encoding="utf8")
+        staged_index.write_text(records,encoding="utf8")
         prior = pending/"prior.json"
         if catalog_path.exists():
             shutil.copyfile(catalog_path, prior)

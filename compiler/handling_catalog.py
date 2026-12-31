@@ -80,6 +80,9 @@ def validate(values,private,*,donor="phoenix"):
         low,high=FIELDS[field][-2:]
         if not low<=value<=high:
             raise ValueError(f"{field} must be between {low} and {high}")
+    from donor_profiles import PINS
+    if donor not in PINS and values.keys()-{"fMass","fBrakeForce","fSteeringLock","fEngineInertia"}:
+        raise ValueError("Unverified handling override for "+donor)
     if donor in DONOR_DEFAULTS:
         unsupported = sorted(set(values) - DONOR_DEFAULTS[donor].keys())
         if unsupported:
@@ -87,13 +90,16 @@ def validate(values,private,*,donor="phoenix"):
     return values
 
 
-def extend(stock,names,overrides=None,*,donors=None):
+def extend(stock,names,overrides=None,*,donors=None,archive=None):
     names=tuple(names)
     overrides=overrides or {}
     if set(overrides).difference(names):
         raise ValueError("Handling profile missing for override")
     if hashlib.sha256(stock).hexdigest()!=STOCK:
         raise ValueError('Unexpected handling catalog version')
+    from drive_profiles import sizes,components,SUSPENSION_COUNTS
+    from donor_profiles import PINS
+    strides=sizes(stock)
     blocks=split(stock)
     refs,root,profiles=blocks[7],blocks[62],blocks[79]
     count=1097
@@ -104,14 +110,15 @@ def extend(stock,names,overrides=None,*,donors=None):
     if donors is None:
         donors = dict.fromkeys(names,"phoenix")
     for name in sorted(names):
-        from donor_profiles import require
-        profile=require(donors.get(name))
+        profile=donors.get(name)
+        if (not isinstance(profile,str) or not profile.isascii() or not profile.isidentifier()
+                or keys[:count].count(hash32(profile))!=1):
+            raise ValueError(f"Unknown or ambiguous handling identity: {profile}")
         if profile=="deviant" and overrides.get(name):
             raise ValueError("Deviant requires its stock handling settings")
-        expected=set(STRIDES)
-        if profile=="schafter3":
-            expected.remove(20)
-        size=len(expected)
+        if profile not in PINS:
+            from drive_profiles import require
+            require(profile,archive)
         defaults=DONOR_DEFAULTS.get(profile)
         values=validate(overrides.get(name,{}),True,donor=profile)
         donor=keys.index(hash32(profile))*72
@@ -120,6 +127,9 @@ def extend(stock,names,overrides=None,*,donors=None):
             raise ValueError('Handling profile collision: '+name)
         keys.append(key)
         row=profiles[donor:donor+72]
+        source=components(blocks,row,strides)
+        expected=set(source)
+        size=len(expected)
         struct.pack_into('<I',row,8,key)
         n,used,child=struct.unpack_from('<IIQ',row,16)
         if (n,used,child&0xfffff)!=(size,size,7):
@@ -127,7 +137,7 @@ def extend(stock,names,overrides=None,*,donors=None):
         struct.pack_into('<Q',row,24,7|(len(refs)<<20))
         for ref in struct.unpack_from(f'<{size}Q',refs,child>>20):
             index,off=ref&0xfffff,ref>>20
-            stride=STRIDES[index]
+            stride=strides[index]
             block=blocks[index]
             if off%stride or len(block)%stride or off+stride>len(block):
                 raise ValueError('Invalid handling component extent')
@@ -135,24 +145,27 @@ def extend(stock,names,overrides=None,*,donors=None):
             start=len(block)
             block.extend(block[off:off+stride])
             if index==96:
-                axle,count,capacity=struct.unpack_from("<QHH",block,start+8)
+                axle,axle_count,capacity=struct.unpack_from("<QHH",block,start+8)
                 pool=blocks[105]
                 src=axle>>20
-                if ((axle&0xfffff,count,capacity)!=(105,2,2) or src%240 or
-                        len(pool)%240 or src+480>len(pool)):
+                span=axle_count*strides[105]
+                if (axle&0xfffff!=105 or capacity!=axle_count or axle_count not in SUSPENSION_COUNTS
+                        or src%240 or strides[105]!=240 or len(pool)%240 or src+span>len(pool)):
                     raise ValueError("Invalid suspension axle array")
                 dest=len(pool)
-                pool.extend(pool[src:src+480])
+                pool.extend(pool[src:src+span])
                 struct.pack_into("<Q",block,start+8,105|(dest<<20))
                 for field,value in values.items():
                     target,offset,default,_,_=FIELDS[field]
                     if target==105:
-                        for axle_start in (dest,dest+240):
+                        for axle_start in range(dest,dest+span,240):
                             if pool[axle_start+offset:axle_start+offset+4]!=struct.pack("<f",default):
                                 raise ValueError("Unexpected axle default for "+field)
                             struct.pack_into("<f",pool,axle_start+offset,value)
             for field,value in values.items():
                 target,offset,default,_,_=FIELDS[field]
+                if profile not in PINS and index==target:
+                    default=struct.unpack_from("<f",source[index],offset)[0]
                 if defaults is not None and index == target:
                     default = defaults[field]
                 if index==target:

@@ -169,3 +169,147 @@ class StorageTests(unittest.TestCase):
             (folder/"packs.rpf").write_bytes(b"same")
         _, sizes, candidates = storage_review.inventory(self.home, compare=True)
         self.assertEqual((sizes["runners"], sizes["duplicates"], candidates), (8, 1, {}))
+
+    def test_native_mod_and_private_archive_skip_originals_inside_the_workspace(self):
+        game = self.home/"GameData"/"Original"
+        runner = self.home/"Original runner"
+        native = self.home/"Runners"/("a"*24)/"VehicleForge"
+        fallback = self.home/"Runners"/("b"*24)/"VehicleForge"
+        private = self.home/"Separate copy"/"packs.rpf"
+        for folder in (game, runner/"mods", native, fallback, private.parent):
+            folder.mkdir(parents=True)
+        (game/"packs.rpf").write_bytes(b"untouched game")
+        (runner/"mods"/"other.mod").write_bytes(b"untouched mod")
+        private.write_bytes(b"copy")
+        project.save(native/"runner.json", dict(label="Native", executable=str(runner/"run.exe")))
+        project.save(native/"multi-host.json", dict(nativeMod=True, sharedGameSource=str(game),
+                                                    mods=str(runner/"mods")))
+        project.save(fallback/"multi-host.json", dict(process="Fallback", sharedGameSource=str(game),
+                                                      privateArchive=str(private)))
+        os.link(game/"packs.rpf", self.home/"shared-one")
+        os.link(game/"packs.rpf", self.home/"shared-two")
+        before = Path.iterdir
+        def guarded(folder):
+            self.assertFalse(any(folder.is_relative_to(path) for path in (game, runner)))
+            return before(folder)
+        details = []
+        with patch.object(Path, "iterdir", guarded):
+            _, sizes, preview = storage_review.inventory(self.home, True, details=details)
+        self.assertEqual(preview, {})
+        self.assertEqual((sizes["native"], sizes["private"], sizes["archives"]), (1, 1, 1))
+        self.assertEqual(sizes["archive_bytes"], 4)
+        self.assertEqual(sizes["shared"], len(b"untouched game"))
+        metadata = sum(p.stat().st_size for folder in (native, fallback) for p in folder.iterdir())
+        self.assertEqual(sizes["total"], metadata + 4)
+        self.assertTrue(any("Native mod" in line and "no private packs.rpf" in line and
+                            str(runner/"mods") in line and "excluded" in line for line in details))
+        self.assertTrue(any("private archive" in line and "4 bytes" in line for line in details))
+
+    def test_linked_or_unavailable_private_archive_is_not_a_measured_copy(self):
+        game = self.home/"GameData"/"Original"
+        game.mkdir(parents=True)
+        (game/"packs.rpf").write_bytes(b"original")
+        alias = self.home/"GameEnvironments"/"view"/"packs.rpf"
+        alias.parent.mkdir(parents=True)
+        os.link(game/"packs.rpf", alias)
+        project.save(self.home/"multi-host.json", dict(privateArchive=str(alias), sharedGameSource=str(game)))
+        for expected in ("Shared file", "Not measured"):
+            details = []
+            _, sizes, preview = storage_review.inventory(self.home, True, details=details)
+            self.assertEqual((sizes["archives"], sizes["archive_bytes"], sizes["duplicates"]), (0, 0, 0))
+            self.assertEqual(preview, {})
+            self.assertTrue(any(expected in line and str(alias) in line for line in details))
+            alias.unlink(missing_ok=True)
+
+    def test_authorized_original_directory_is_not_a_cache_cleanup_source(self):
+        folder = self.home/"Compression"
+        folder.mkdir()
+        payload = b"fixture"
+        packed = zlib.compress(payload)
+        path = folder/(hashlib.sha256(payload).hexdigest()+".deflate")
+        path.write_bytes(packed)
+        game_resources.save("Source", dict(directory=str(folder)))
+        with patch("metadata_control.STORED", len(packed)), patch.object(storage_review, "_cache_file") as check:
+            _, sizes, preview = storage_review.inventory(self.home)
+            check.assert_not_called()
+        self.assertEqual((sizes["removable"], preview), (0, {}))
+        self.assertEqual(path.read_bytes(), packed)
+
+    def test_external_mod_and_moved_workspace_are_separate_and_no_paths_are_probed(self):
+        dest = self.root/"Moved"
+        dest.mkdir()
+        workspace_storage.activate(self.home, dest, action="create")
+        original = self.root/"Detached"
+        key = "a"*24
+        native = self.home/"Runners"/key/"VehicleForge"
+        native.mkdir(parents=True)
+        session = dest/"RunnerSessions"/key/"session"
+        session.mkdir(parents=True)
+        (session/"log").write_bytes(b"event")
+        copy = dest/"GameData"/"VerifiedInputs"/"sample.psin"
+        copy.parent.mkdir(parents=True)
+        copy.write_bytes(b"copied")
+        project.save(native/"multi-host.json", dict(nativeMod=True, sharedGameSource=str(original/"Game"),
+                                                   root=str(session), mods=str(original/"mods")))
+        project.save(self.home/"multi-host.json", dict(privateArchive=str(original/"private"/"packs.rpf")))
+        game_resources.save("Workspace", dict(catalog=str(copy), changeset=str(original/"other.xml")))
+        before = Path.stat
+        def guarded(path, *args, **kwargs):
+            self.assertFalse(path.is_relative_to(original))
+            return before(path, *args, **kwargs)
+        details = []
+        with patch.object(Path, "stat", guarded):
+            workspace, sizes, preview = storage_review.inventory(self.home, True, details=details)
+        self.assertEqual(workspace, dest)
+        self.assertEqual((sizes["native_external"], sizes["private_external"], sizes["archives"]), (1, 1, 0))
+        self.assertEqual(sizes["runners"], 5)
+        self.assertEqual(sizes["resources"], 6 + (dest/"GameData/profiles-v1.json").stat().st_size)
+        self.assertEqual(preview, {})
+        for path in (original/"mods", original/"other.xml", original/"private"/"packs.rpf"):
+            self.assertTrue(any("Outside workspace" in line and str(path) in line for line in details))
+        self.assertTrue(any("6 bytes" in line and str(copy) in line for line in details))
+        self.assertTrue(any("Workspace folder" in line and str(session) in line for line in details))
+
+    def test_usage_table_does_not_add_profile_counts_or_cache_twice(self):
+        for name in ("Installed", "Projects", "Compression", "GameEnvironments/session"):
+            (self.home/name).mkdir(parents=True)
+        (self.home/"Installed/car").write_bytes(b"car")
+        (self.home/"Projects/source").write_bytes(b"model")
+        packed = zlib.compress(b"cache")
+        cache = self.home/"Compression"/(hashlib.sha256(b"cache").hexdigest()+".deflate")
+        cache.write_bytes(packed)
+        private = self.home/"GameEnvironments/session/packs.rpf"
+        private.write_bytes(b"copy")
+        project.save(self.home/"multi-host.json", dict(privateArchive=str(private)))
+        direct = self.home/"Runners"/("a"*24)/"VehicleForge"
+        direct.mkdir(parents=True)
+        outside = self.root/"External mods"
+        project.save(direct/"multi-host.json", dict(nativeMod=True, mods=str(outside)))
+        records = []
+        with patch("metadata_control.STORED", len(packed)):
+            _, sizes, _ = storage_review.inventory(self.home, details=records, structured=True)
+        self.assertEqual(sizes["removable"], len(packed))
+        rows = list(storage_review._usage_rows(sizes))
+        self.assertEqual(sum(amount for _,_,amount in rows), sizes["total"])
+        self.assertEqual(sum(amount for _,key,amount in rows if key=="installed"), 3)
+        self.assertEqual(sum(amount for _,key,amount in rows if key=="runners"), sizes["runners"])
+        self.assertFalse(any("packs.rpf" in label or str(self.home) in label for label,_,_ in rows))
+        locations = {path:(state, detail) for _,_,state,path,detail in records}
+        self.assertIn("Outside workspace", locations[str(outside)][0])
+        self.assertIn("no private packs.rpf", locations[str(outside)][1])
+        self.assertIn("4 bytes", locations[str(private)][0])
+        self.assertIn("private archive", locations[str(private)][1])
+        self.assertEqual(dict(storage_review._runner_rows(sizes, False))["Mods outside workspace"], "1")
+
+    def test_external_title_alone_does_not_claim_its_parent_drive(self):
+        title = self.root/"game.exe"
+        title.write_bytes(b"fixture")
+        game_resources.save("Files", dict(title=str(title)))
+        details = []
+        _, sizes, preview = storage_review.inventory(self.home, details=details)
+        self.assertEqual(preview, {})
+        self.assertEqual(sizes["total"], (self.home/"GameData/profiles-v1.json").stat().st_size)
+        self.assertTrue(any("Outside workspace" in line and str(title) in line for line in details))
+        game_resources.save("Files", dict(directory=str(self.root), title=str(title)))
+        with self.assertRaisesRegex(ValueError, "overlaps an original"):
+            storage_review.inventory(self.home)

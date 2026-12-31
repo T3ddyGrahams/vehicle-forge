@@ -1,4 +1,4 @@
-"""Breakable windows on compiled Phoenix (1.0.2.1) rigid drawables."""
+"""Breakable panes on supported native vehicle drawables. The legacy matcher is retained."""
 import struct
 from collections import Counter
 
@@ -49,18 +49,62 @@ def read_windows(v):
     return records
 
 
+def breakable_record(record):
+    """Some native children use a 1 by 1 sentinel with no fracture cells."""
+    return struct.unpack_from("<3H",record,0x48)!=(1,1,0)
+
+
 def geometry_slot(record):
     return struct.unpack_from("<H", record, 0x46)[0]
 
 
+def primary_template(f, shaders):
+    """Choose by real fracture children, not by draw order or triangle count.
+
+    A single native section can contain many windows. Conversely, an unused
+    or decorative windshield can have its own material before that section.
+    Only a strict majority of all linked children can resolve the ambiguity.
+    """
+    from articulation import window_links
+    from reference_data import skeleton
+    records = read_windows(f.v)
+    if not records:
+        return None
+    links = window_links(f, skeleton(f), records)
+    if not links:
+        return None
+    model = f.ptr(f.ptr(f.ptr(f.draw + 80)))
+    count, capacity = struct.unpack_from("<HH", f.v, model + 16)
+    table = f.ptr(model + 32)
+    if count > capacity or table + count * 2 > len(f.v):
+        raise ValueError("Invalid native glass section table")
+    votes = Counter()
+    for child in links:
+        section = geometry_slot(records[child])
+        if section >= count:
+            continue
+        slot, = struct.unpack_from("<H", f.v, table + section * 2)
+        if slot < len(shaders) and is_glass(f.v, f.group, slot):
+            shader = shaders[slot]
+            pointer = f.ptr(f.ptr(f.group + 16) + slot * 8)
+            if shader["record_off"] == pointer and shader["name_hash"] == "fa9cc069":
+                votes[slot] += 1
+    return next((shaders[i] for i, n in votes.items() if n * 2 > len(links)), None)
+
+
 def write_windows(v, records, slots):
-    """Retain only resolved children. The replacement fits the original allocation."""
+    """Retain only resolved children. Never grow into a neighbouring allocation."""
     if not slots:
         # No matching pane. The native damage lookup accepts an absent table.
         struct.pack_into("<Q", v, GLASS_FIELD, 0)
         return
     start = struct.unpack_from("<Q", v, GLASS_FIELD)[0] - VIRTUAL
-    old_header = _directory_size(len(records))
+    if not 0 <= start <= len(v)-12:
+        raise ValueError("Invalid glass table link")
+    count, capacity = struct.unpack_from("<HI", v, start+6)
+    old_header = _directory_size(count)
+    if not old_header <= capacity <= len(v)-start:
+        raise ValueError("Invalid glass allocation")
     block = bytearray(_directory_size(len(slots)))
     block[-4:] = v[start + old_header - 4:start + old_header]
     for i, child in enumerate(sorted(slots)):
@@ -69,7 +113,12 @@ def write_windows(v, records, slots):
         block.extend(records[child])
         struct.pack_into("<H", block, offset + 0x46, slots[child])
     struct.pack_into("<4sHHI", block, 0, b"HWGV", HEADER, len(slots), len(block))
-    v[start:start + len(block)] = block
+    if len(block) > capacity:
+        from reference_fragment import append
+        target = append(v, block)
+        struct.pack_into("<Q", v, GLASS_FIELD, VIRTUAL+target)
+    else:
+        v[start:start + len(block)] = block
 
 
 def is_glass(v, group, material):
@@ -83,8 +132,8 @@ def is_glass(v, group, material):
     return struct.unpack_from("<I", v, shader)[0] == GLASS_SHADER
 
 
-def _components(points, indices):
-    """Group triangles at shared positions, including duplicated UV seam vertices."""
+def _components(points, indices, *, weld=True):
+    """Connect triangles by index, optionally joining duplicated UV seam positions."""
     parent = list(range(len(points)))
     def root(i):
         while i != parent[i]:
@@ -92,9 +141,10 @@ def _components(points, indices):
             i = parent[i]
         return i
 
-    seen = {}
-    for i, p in enumerate(points):
-        parent[i] = seen.setdefault(tuple(p), i)
+    if weld:
+        seen = {}
+        for i, p in enumerate(points):
+            parent[i] = seen.setdefault(tuple(p), i)
     for i in range(0, len(indices), 3):
         a, b, c = map(root, indices[i:i+3])
         parent[b] = parent[c] = a
@@ -174,3 +224,170 @@ def bind_windows(items, fragment, base, bones, records, encode):
                 item = _subset(item, remainder, item[4])
             output.append(encode(item))
     return output, slots
+
+
+def fitted_plane(xyz, matrix, *, horizontal=False):
+    """Use the template's handedness on the imported sheet's plane."""
+    if len(xyz)<3:
+        raise ValueError("Glass is not an isolated pane")
+    # Keep donor-facing UV and normal signs, including the opposite side.
+    # A two-sided glass sheet has cancelling vertex normals.
+    centre = xyz.mean(axis=0)
+    _, sigma, axes = np.linalg.svd(xyz-centre, full_matrices=False)
+    if sigma[1] <= 1.e-6 or sigma[2] > sigma[1]*.55:
+        raise ValueError("Glass is not an isolated pane")
+    normal = axes[-1]
+    if normal @ matrix[:3, 2] < 0:
+        normal = -normal
+    u = matrix[:3, 0].astype(float)
+    u -= normal*(normal @ u)
+    if horizontal:
+        # The native side and windshield maps run horizontally across
+        # the sheet. Project a lateral axis for nearly horizontal roofs.
+        axis = np.cross((0., 0., 1.), normal)
+        if abs(normal[2]) > .99:
+            axis = np.array([1.,0.,0.])-normal*normal[0]
+        u = axis if axis @ u >= 0 else -axis
+    if np.linalg.norm(u) <= 1.e-6:
+        raise ValueError("Incompatible glass-plane normal")
+    u /= np.linalg.norm(u)
+    v = np.cross(normal, u)
+    if v @ matrix[:3, 1] < 0:
+        v = -v
+    return centre, np.column_stack((u, v, normal))
+
+
+def fit_record(record, points):
+    """Fit the native shatter-map axes to a pane without changing its break data."""
+    width, height = struct.unpack_from("<HH", record, 0x48)
+    xyz = np.asarray(points, dtype=float)
+    if not width or not height or xyz.ndim != 2 or xyz.shape[1] != 3 or len(xyz) < 3 or not np.isfinite(xyz).all():
+        raise ValueError("Invalid native pane or fitted glass coordinates")
+    matrix = np.frombuffer(record, "<f4", 16).reshape(4, 4).copy()
+    if not np.isfinite(matrix[:, :3]).all():
+        raise ValueError("Invalid native window basis")
+    centre, plane = fitted_plane(xyz, matrix)
+    projected = (xyz - centre) @ plane
+    low, high = projected.min(axis=0), projected.max(axis=0)
+    if min((high-low)[:2]) <= 1.e-6:
+        raise ValueError("Pane has no measurable surface")
+    scale = np.r_[np.array([width, height])/(high-low)[:2], 1.]
+    matrix[:3, :3] = plane*scale
+    matrix[3, :3] = -centre @ matrix[:3, :3] - np.r_[low[:2], (low[2]+high[2])*.5]*scale
+    return matrix.tobytes() + record[64:]
+
+
+def verify_glass_fit(record, points):
+    """Validate the actual serialized shatter transform against the packed vertices."""
+    matrix = np.frombuffer(record, "<f4", 16).reshape(4, 4)[:, :3].astype(float)
+    expected = struct.unpack_from("<HH", record, 0x48)
+    if not min(expected) or not np.isfinite(matrix).all():
+        raise ValueError("Invalid glass map transform")
+    axes = matrix[:3]
+    normalised = axes / np.maximum(np.linalg.norm(axes, axis=0), 1.e-12)
+    if not np.allclose(normalised.T @ normalised, np.eye(3), atol=1.e-5):
+        raise ValueError("Degenerate glass map basis")
+    projected = np.asarray(points, float) @ axes + matrix[3]
+    if (not np.allclose(projected[:, :2].min(0), 0., atol=.02) or
+            not np.allclose(projected[:, :2].max(0), expected, atol=.02) or
+            abs(projected[:, 2].min()+projected[:, 2].max()) > .0002):
+        raise ValueError("Glass break map does not match the compiled pane")
+
+
+def opening_score(points, normals, indices, exterior):
+    """Rank the visible surface of a pane over an oversized inward-facing skin."""
+    faces = np.asarray(indices).reshape(-1, 3)
+    tri = points[faces]
+    areas = np.linalg.norm(np.cross(tri[:, 1]-tri[:, 0], tri[:, 2]-tri[:, 0]), axis=1)
+    if exterior is None:
+        return 0.,float(areas.sum())
+    # Interior and exterior faces can also share the same primitive.
+    facing = (np.asarray(normals) @ exterior)[faces].sum(axis=1)
+    return float(areas[facing>0].sum()),float(areas.sum())
+
+
+def planned_windows(items, fragment, base, bones, records, encode, links, *, fallback=True, outward=None, excluded=(), traces=None):
+    """One shatter-map section per child. Keep both glass skins on its joint."""
+    children = {bones[name]: child for child, name in links.items()}
+    ranked = {}
+    traced = set()
+    sections = []
+    remaining = {}
+    # Geometry is already partitioned by source material. For a two-material
+    # pane, use the outer, larger sheet for the break map, and retain both
+    # materials on the movable child so no interior layer stays on the door.
+    for item in items:
+        pts, normals, _, ix, joint, material = item
+        child = children.get(joint)
+        glass = is_glass(fragment.v, fragment.group, base + material)
+        if child is not None:
+            if not glass:
+                # A verified, projected conductor moves with the glass. It
+                # can never take the sheet's one native shatter-map slot.
+                source = item[2].get("_origin")
+                if not (traces and source and traces.get(source[0][:2])==links[child]
+                        and source[0][2]==material):
+                    raise ValueError("A movable pane has a non-glass surface")
+                traced.add(child)
+                sections.append(encode(item))
+                continue
+            xyz = np.asarray(pts)
+            score = opening_score(xyz, normals, ix, (outward or {}).get(joint))
+            if child not in ranked or score > ranked[child][0]:
+                ranked[child] = (score, len(sections), xyz)
+        elif fallback and glass and joint == bones["chassis"]:
+            remaining[len(sections)] = item
+            sections.append(None)
+            continue
+        sections.append(encode(item))
+    slots = {}
+    if traced - ranked.keys():
+        raise ValueError("Missing glass sheet for printed traces")
+    for child, (_, slot, xyz) in ranked.items():
+        records[child] = fit_record(records[child], xyz)
+        slots[child] = slot
+    # Keep the existing component matcher for unnamed glass. Never let a
+    # second surface claim an already resolved pane or its directory slot.
+    if remaining:
+        unresolved = {child: record for child, record in records.items()
+                      if child not in slots and child in links and links[child] not in excluded}
+        grouped = {}
+        hits = Counter()
+        for index, item in remaining.items():
+            groups = {}
+            points = np.asarray(item[0])
+            fixed = item[2].get("_stationaryGlass")
+            for faces in _components(item[0], item[3]):
+                if fixed and any(fixed[v] for v in faces):
+                    groups.setdefault(None, []).extend(faces)
+                    continue
+                matches = [child for child, record in unresolved.items()
+                           if _matches(points[faces], record, links[child].startswith("window_"))]
+                child = matches[0] if len(matches) == 1 else None
+                groups.setdefault(child, []).extend(faces)
+            grouped[index] = groups
+            hits.update(groups.keys())
+        for index, item in remaining.items():
+            rest = []
+            extras = []
+            for child, faces in grouped[index].items():
+                if child is None or hits[child] != 1:
+                    rest.extend(faces)
+                    continue
+                pane = _subset(item, faces, bones[links[child]])
+                try:
+                    record = fit_record(records[child], pane[0])
+                except ValueError:
+                    rest.extend(faces)
+                    continue
+                records[child] = record
+                extras.append((child, encode(pane)))
+            if rest:
+                sections[index] = encode(_subset(item, rest, item[4]))
+            else:
+                child, sections[index] = extras.pop(0)
+                slots[child] = index
+            for child, section in extras:
+                slots[child] = len(sections)
+                sections.append(section)
+    return sections, slots

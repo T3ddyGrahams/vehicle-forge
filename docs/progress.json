@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "audited_revision": "08246b9cc8b062ef3d542cd7403f879e65134fc0",
+  "audited_revision": "b1e9ac99ed776ff8d0f39dbb6f35a5ddfc552cde",
   "categories": [
     {
       "id": "registration",
@@ -153,7 +153,8 @@
             ],
             "tests": [
               "tests/test_panels.py::test_lod_keeps_separate_panel_faces_and_tiny_fixed_trim",
-              "tests/test_wheel_shader.py::test_lod_does_not_flatten_a_nonzero_uv_triangle"
+              "tests/test_wheel_shader.py::test_lod_does_not_flatten_a_nonzero_uv_triangle",
+              "tests/test_wheel_shader.py::test_lod_keeps_tiny_trim_in_the_same_primitive_as_a_large_surface"
             ],
             "issues": [
               "#25",
@@ -230,11 +231,17 @@
           "state": "in_development",
           "native_required": true,
           "evidence": {
-            "summary": "Material parity and broader native checks remain open.",
+            "summary": "Authored surface response, specular gain and compatible glass coverage verified by native readback. Preview-only controls, missing channels at lower detail and visual limits are listed per property.",
             "files": [
-              "ROADMAP.md"
+              "ROADMAP.md",
+              "docs/NATIVE_MATERIALS.md",
+              "compiler/material_edits.py"
             ],
-            "tests": [],
+            "tests": [
+              "tests/test_material_edits.py::test_native_single_variable_material_pairs",
+              "tests/test_material_edits.py::test_scalar_specular_gain_is_applied_once_on_an_authored_gta_surface",
+              "tests/test_material_edits.py::test_glass_coverage_is_linear_uv_compatible_and_keeps_source_colour"
+            ],
             "issues": [
               "#11"
             ]
@@ -385,13 +392,18 @@
           "state": "automated_test_validated",
           "native_required": false,
           "evidence": {
-            "summary": "Studio marker, override and surface editing tests.",
+            "summary": "Emitter assignments and explicit poses affect supported joints. Surface emission is separate from preview playback, optical estimates and game-controlled switching.",
             "files": [
-              "docs/LIGHTING.md"
+              "docs/LIGHTING.md",
+              "docs/NATIVE_LIGHTING.md",
+              "studio/light_simulator.py"
             ],
             "tests": [
               "studio/test_emitter_panel.py::test_all_markers_and_suspend_single_override",
-              "studio/test_lighting_panel.py::test_edit_restore_and_reopen"
+              "studio/test_lighting_panel.py::test_edit_restore_and_reopen",
+              "studio/test_light_simulator.py::test_live_native_pivot_aim_and_suspended_edits",
+              "studio/test_light_simulator.py::test_preview_assignment_is_separate_from_persistent_edit",
+              "tests/test_native_lighting.py::test_nested_signal_keeps_absolute_target_when_beam_turns"
             ],
             "issues": [
               "#14"
@@ -436,11 +448,20 @@
           "state": "in_development",
           "native_required": true,
           "evidence": {
-            "summary": "Shared effective headlamp origin; remaining emitters and output disabling unverified.",
+            "summary": "Generic emitters use per-LOD vertex colours and a single sRGB transfer. LMB night captures confirm the amber surface correction. Edited headlamp axes preserve the absolute pose of nested turn signals. Verified optional joints accept explicit positions. Aim, projected light shape and native switching require independent visual checks.",
             "files": [
-              "docs/LIGHTING.md"
+              "docs/LIGHTING.md",
+              "compiler/lamp_pose.py",
+              "docs/NATIVE_LIGHTING.md",
+              "compiler/complex_drawable.py",
+              "compiler/native_materials.py"
             ],
-            "tests": [],
+            "tests": [
+              "studio/test_light_simulator.py::test_optional_plate_joint_requires_edit_and_keeps_mirror_off",
+              "tests/test_native_lighting.py::test_emission_mask_survives_non_lamp_parent",
+              "tests/test_emission_colours.py::test_native_emitter_and_body_output_at_each_lod",
+              "tests/test_emission_colours.py::test_selects_template_and_joint_within_current_level"
+            ],
             "issues": [
               "#14"
             ]
@@ -1248,14 +1269,19 @@
         {
           "id": "livery",
           "title": "Custom native liveries and advanced paint options",
-          "state": "not_implemented",
+          "state": "in_development",
           "native_required": true,
           "evidence": {
-            "summary": "Long-term goal.",
+            "summary": "The importer and compiler preserve supported printed surfaces and layers. Editing arbitrary native graphics and paint variants remains open.",
             "files": [
-              "ROADMAP.md"
+              "ROADMAP.md",
+              "compiler/gta5_livery.py",
+              "compiler/source_livery.py",
+              "studio/livery_controls.py"
             ],
-            "tests": [],
+            "tests": [
+              "tests/test_source_livery.py::test_linear_coverage_and_neutral_sponsor"
+            ],
             "issues": []
           }
         },
@@ -1297,14 +1323,15 @@
         {
           "id": "engine",
           "title": "Independent native engine audio authoring",
-          "state": "not_implemented",
+          "state": "in_development",
           "native_required": true,
           "evidence": {
-            "summary": "The optional standalone synthesizer calculates sound from engine parameters. Native engine authoring, imported recordings and in-game audio acceptance remain open.",
+            "summary": "Studio selects an independent native voice and offers parameter-based sound, preview and local reference audio. Full custom native audio authoring and broader in-game qualification remain open.",
             "files": [
               "ROADMAP.md",
               "docs/ENGINE_SOUND.md",
-              "engine_sound/design.py"
+              "engine_sound/design.py",
+              "engine_sound/references.py"
             ],
             "tests": [],
             "issues": [
@@ -1650,14 +1677,16 @@
           "state": "in_development",
           "native_required": true,
           "evidence": {
-            "summary": "Schafter3 and Itali RSX fixed-body fixtures passed the six-vehicle group check on both originals with Vise Forge. Detailed donor checks and generalized discovery remain open.",
+            "summary": "Layout-aware donor ranking and component catalog groups improve the road-vehicle shortlist. Compiler checks and native qualification remain separate. Special vehicle classes need dedicated evidence.",
             "files": [
               "ROADMAP.md",
               "studio/import_rules.py",
               "docs/ARCHITECTURE.md",
               "docs/MIXED_DONORS.md",
               "compiler/donor_profiles.py",
-              "docs/ORIGINAL_RUNNERS.md"
+              "docs/ORIGINAL_RUNNERS.md",
+              "research/component_catalog.py",
+              "docs/ALPHA_GUIDE.md"
             ],
             "tests": [
               "tests/test_import_rules.py::test_donor_comparison",
@@ -1715,11 +1744,13 @@
           "state": "implemented",
           "native_required": false,
           "evidence": {
-            "summary": "Local selection only. Runtime dependencies are checked without writing to the installation.",
+            "summary": "Local folder and launcher evidence is separate from fingerprint, runtime and startup verification. Changed installations are rechecked.",
             "files": [
               "docs/RUNNER_PROFILES.md"
             ],
             "tests": [
+              "tests/test_runner_discovery.py::test_known_then_changed_runtime_and_updated_profile",
+              "tests/test_runner_discovery.py::test_bin_update_never_uses_verified_backup",
               "tests/test_runner_architecture.py::test_new_release_families_require_independent_startup_approval",
               "tests/test_runner_selection.py::test_raw_build_and_staged_fork_have_different_trust",
               "tests/test_runner_dependencies.py::test_external_runtime_is_checked_without_writing"
@@ -1750,11 +1781,15 @@
           "state": "in_development",
           "native_required": true,
           "evidence": {
-            "summary": "Experimental, no current complete gameplay validation.",
+            "summary": "Experimental. Local 0.9.10 pair recognized. Newer Pascal layouts use synthetic fixtures. Original automatic preparation and gameplay remain unverified.",
             "files": [
-              "docs/RUNNER_PROFILES.md"
+              "docs/RUNNER_PROFILES.md",
+              "vehicle_runtime/runner_identity.py"
             ],
-            "tests": [],
+            "tests": [
+              "tests/test_runner_discovery.py::test_pascal_launchers_and_unlisted_updates_are_not_trust",
+              "studio/test_setup_storage.py::test_pascal_picker_update_and_diagnostics"
+            ],
             "issues": []
           }
         },
@@ -1793,11 +1828,16 @@
           "state": "in_development",
           "native_required": true,
           "evidence": {
-            "summary": "Current verified title 1.0.2.1 only.",
+            "summary": "Title 1.0.2.1 only. Darner 2026.12.26.01 reached native registration with six additions. Release verification and transactional updates are checked separately from gameplay.",
             "files": [
               "docs/RUNNER_PROFILES.md"
             ],
-            "tests": [],
+            "tests": [
+              "tests/test_runner_capabilities.py::test_two_releases_are_detected_without_inheriting_the_title_or_pair",
+              "tests/test_runner_release.py::test_darner_origin_by_size_and_published_hash_without_activation",
+              "tests/test_runner_update.py::test_darner_native_layer_reused_by_newer_compatible_release",
+              "tests/test_runner_update.py::test_rollback_after_reauthorization_or_catalog_failure"
+            ],
             "issues": []
           }
         },
@@ -1865,7 +1905,7 @@
           "state": "in_development",
           "native_required": true,
           "evidence": {
-            "summary": "Both original hosts passed local six-car gameplay. LMB setup worked without lmb.toml. The public source ZIP and automatic player acquisition from the release URL remain to be verified. Existing VISE 0.9.7 profiles retain their separate data requirements.",
+            "summary": "Direct catalogues and managed archives coexist. Studio inspects host structure, origin and Direct3D dependencies. Experimental families and untested updates require further gameplay checks.",
             "files": [
               "docs/RUNNER_CONTRACT.md",
               "tools/check_runner_readiness.py",
@@ -1880,7 +1920,11 @@
               "vehicle_runtime/shared_game.py",
               "docs/RESOURCES.md",
               "vehicle_runtime/layered_startup.py",
-              "studio/runner_setup.py"
+              "studio/runner_setup.py",
+              "vehicle_runtime/stock-runtime.json",
+              "docs/RUNNER_PROFILES.md",
+              "vehicle_runtime/catalogue.py",
+              "README.md"
             ],
             "tests": [
               "tests/test_managed_player.py::test_public_stock_never_installs_without_source_consent",
@@ -1908,7 +1952,10 @@
               "tests/test_layered_vfs.py::test_canonical_patch_required_even_when_digest_updated",
               "tests/test_layered_vfs.py::test_replacement_rollback_and_uninstall",
               "studio/test_layered_setup.py::test_separate_profiles_keep_fixed_pairings_and_offer_escape_from_missing_xml",
-              "studio/test_layered_setup.py::test_switch_restores_xml_gate_and_keeps_all_stock_checks"
+              "studio/test_layered_setup.py::test_switch_restores_xml_gate_and_keeps_all_stock_checks",
+              "tests/test_layered_player.py::test_original_inventory_ignores_only_unstaged_files_and_never_uses_abi1",
+              "studio/test_runner_setup.py::test_missing_original_file_can_retry_without_offline_or_legacy_loop",
+              "tests/test_layered_player.py::test_incomplete_appdata_bin_fails_closed_before_setup_and_allows_repair"
             ],
             "issues": [
               "#7",
@@ -1930,16 +1977,23 @@
           "state": "automated_test_validated",
           "native_required": false,
           "evidence": {
-            "summary": "Source preview tests cover UVs and resource invalidation. Fitted views retain editor node keys and use progressive mesh reduction and wheel selection. Native-only sections can differ.",
+            "summary": "Three selection styles share GPU geometry. Orbit, zoom, focus loss and sun gestures cancel picks. The linear-light viewport compares original and edited materials in selectable environments with a separate lamp simulator.",
             "files": [
               "docs/WORKSPACE.md",
-              "docs/INTEGRATION.md"
+              "docs/INTEGRATION.md",
+              "studio/preview_world.py",
+              "studio/selection_overlay.py",
+              "docs/MATERIAL_PREVIEW.md"
             ],
             "tests": [
               "studio/test_preview_renderer.py::test_normalized_interleaved_secondary_uv_and_transform",
               "studio/test_preview_renderer.py::test_invalidate_only_affected_texture_variants",
               "studio/test_preview_renderer.py::test_fitted_tiers_keep_disconnected_trim_and_node_keys",
-              "studio/test_preview_renderer.py::test_fitted_wheel_uses_original_selector_after_guide_filter"
+              "studio/test_preview_renderer.py::test_fitted_wheel_uses_original_selector_after_guide_filter",
+              "studio/test_navigation.py::test_returning_drag_wheel_and_lost_motion",
+              "studio/test_navigation.py::test_lighting_surface_picks_are_deferred",
+              "studio/test_selection_style.py::test_global_preference_survives_reload_and_invalid_value_defaults",
+              "studio/test_lighting_gl.py::test_projection_temperature_wetness_and_animation"
             ],
             "issues": []
           }
@@ -1950,11 +2004,14 @@
           "state": "automated_test_validated",
           "native_required": false,
           "evidence": {
-            "summary": "Migration, cancellation and nested relocation coverage.",
+            "summary": "Move, keep, reopen, explicit previous-copy review, path rebasing, safe empty-folder removal and disconnected-drive protection.",
             "files": [
               "docs/WORKSPACE.md"
             ],
             "tests": [
+              "tests/test_workspace_cleanup.py::test_reported_layout_empty_trees_metadata_and_restart",
+              "tests/test_workspace_cleanup.py::test_repair_after_old_migration_does_not_require_moving_again",
+              "tests/test_workspace_cleanup.py::test_import_build_install_then_move_and_reuse",
               "tests/test_workspace_storage.py::test_nested_move_manual_relocation_and_reopen",
               "tests/test_workspace_storage.py::test_failure_retains_source"
             ],
@@ -2008,13 +2065,17 @@
           "state": "automated_test_validated",
           "native_required": false,
           "evidence": {
-            "summary": "Studio editor/library and lighting regression.",
+            "summary": "Shared surface assignments, material copies, palette selection, maps, restore and saved edits. Studio reads the shader used by a verified build for each tier.",
             "files": [
-              "docs/WORKSPACE.md"
+              "docs/WORKSPACE.md",
+              "studio/material_editor.py",
+              "docs/NATIVE_MATERIALS.md"
             ],
             "tests": [
               "studio/test_studio_workflows.py::test_editor_and_library",
-              "studio/test_emitter_panel.py::test_move_mirror_history_and_seat_restore"
+              "studio/test_emitter_panel.py::test_move_mirror_history_and_seat_restore",
+              "studio/test_material_editor.py::test_compiled_report_uses_actual_lod_binding_and_build_receipt",
+              "studio/test_material_editor.py::test_texture_replacement_channel_inspection_uv_removal_restore"
             ],
             "issues": []
           }
@@ -2277,14 +2338,16 @@
         },
         {
           "id": "release",
-          "title": "Public availability of the guided source preview",
+          "title": "Distribution and end-user update availability",
           "state": "in_development",
           "native_required": false,
           "evidence": {
-            "summary": "Public availability requires the matching Vise Forge release, verified acquisition with an empty cache and the Vehicle Forge main source update. There is no separate Vehicle Forge installer.",
+            "summary": "The source preview is public. The Windows alpha has signed file and update manifests. Public download, production updater and new runtime checks follow the corresponding releases.",
             "files": [
               "docs/RELEASE.md",
-              "docs/DISTRIBUTION.md"
+              "docs/DISTRIBUTION.md",
+              "vehicle_runtime/app_release.py",
+              "docs/STUDIO_UPDATES.md"
             ],
             "tests": [],
             "issues": []

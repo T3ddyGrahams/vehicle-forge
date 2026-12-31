@@ -2,7 +2,33 @@
 import numpy as np
 
 
-def simplify(points, normals, uv, indices, pivot, grid, *, keep_small=True):
+def components(original, a, b):
+    remap = original.copy()
+    while True:
+        left, right = remap[a], remap[b]
+        if np.array_equal(left, right):
+            break
+        np.minimum.at(remap, np.maximum(left, right), np.minimum(left, right))
+        remap = remap[remap]
+    while not np.array_equal(remap, remap[remap]):
+        remap = remap[remap]
+
+    return remap
+
+
+def _envelope_faces(xyz, faces):
+    """One real source triangle per support plane of the visible shell."""
+    a, b, c = faces.T
+    valid = faces[(a != b) & (b != c) & (c != a)]
+    # Only referenced points belong to this primitive. A shared buffer can
+    # include guides and other joints outside its actual rendered extent.
+    coords = xyz[valid.ravel()].T.copy()
+    at = np.concatenate((coords.argmin(axis=1), coords.argmax(axis=1)))
+    limits = coords[np.tile(np.arange(3), 2), at]
+    return limits, valid[at // 3]
+
+
+def simplify(points, normals, uv, indices, pivot, grid, *, keep_small=True, locked=None):
     # Work per source primitive. Only an edge in the original topology can
     # join two vertices, so a nearby spoke, split UV or brake is not a target.
     faces = np.asarray(indices, dtype=np.intp).reshape(-1, 3)
@@ -16,6 +42,8 @@ def simplify(points, normals, uv, indices, pivot, grid, *, keep_small=True):
     cells = np.rint(xyz / grid)
     a, b = faces.ravel(), faces[:, [1, 2, 0]].ravel()
     shared = (cells[a] == cells[b]).all(axis=1)
+    if locked is not None:
+        shared &= ~(locked[a] | locked[b])
     if wheel:
         # Keep the separate faces of spokes and rims in hub space.
         axis = np.argmax(abs(ns), axis=1)
@@ -23,17 +51,7 @@ def simplify(points, normals, uv, indices, pivot, grid, *, keep_small=True):
         shared &= side[a] == side[b]
     a, b = a[shared], b[shared]
     original = np.arange(len(points))
-    remap = original.copy()
-    # Find connected components within each cell. Choose a real vertex so
-    # every surviving corner keeps its own UV, normal and other attributes.
-    while True:
-        left, right = remap[a], remap[b]
-        if np.array_equal(left, right):
-            break
-        np.minimum.at(remap, np.maximum(left, right), np.minimum(left, right))
-        remap = remap[remap]
-    while not np.array_equal(remap, remap[remap]):
-        remap = remap[remap]
+    remap = components(original, a, b)
 
     if not wheel:
         # For a body surface, use the actual corner nearest each cluster's
@@ -61,6 +79,8 @@ def simplify(points, normals, uv, indices, pivot, grid, *, keep_small=True):
 
     if uv is not None:
         tex = np.asarray(uv, dtype=float)
+    reduced = len(a) > 0
+    supports = None
     # Split the clusters responsible for inverted triangles. This preserves
     # winding under culling and retains the original tangent handedness.
     while True:
@@ -79,7 +99,32 @@ def simplify(points, normals, uv, indices, pivot, grid, *, keep_small=True):
             # A zero area loses the tangent basis just as a flip changes it.
             bad |= (previous != 0) & (previous * signed_uv(after) <= 0)
         if not bad.any():
-            return mapped[keep].ravel().tolist()
+            # A surviving body face can mask a fully collapsed island of trim
+            # in the same primitive. Restore only islands with no faces left.
+            if not keep.all():
+                labels = components(original, faces.ravel(), faces[:, [1, 2, 0]].ravel())
+                islands = labels[faces[:, 0]]
+                valid = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 0] != faces[:, 2])
+                lost = valid & ~np.isin(islands, islands[keep])
+                mapped[lost] = faces[lost]
+                keep |= lost
+            result = mapped[keep]
+            if not wheel and reduced:
+                # The same collision cage serves all body detail levels.
+                # If an extremum disappeared, restore one incident face
+                # with its own attributes and recheck all affected faces.
+                if supports is None:
+                    supports = _envelope_faces(xyz, faces)
+                limits, source = supports
+                coords = xyz[result.ravel()].T
+                lost = np.concatenate((coords.min(axis=1), coords.max(axis=1))) != limits
+                if lost.any():
+                    if not np.isfinite(limits).all():
+                        raise ValueError("Invalid shell support")
+                    split = source[lost]
+                    remap[split] = original[split]
+                    continue
+            return result.ravel().tolist()
         # A dense body cluster may contain thousands of source vertices.
         # Restore just the offending corners, consistently in every face
         # using them. Each iteration fixes at least one moved vertex.

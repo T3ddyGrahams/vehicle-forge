@@ -12,7 +12,7 @@ from native_palette import MASK_STRIDE
 
 # Parameters already used by the material writer. Unknown reflection keys stay numeric.
 PARAMETERS = {f"{parameter_hash(name):08x}": name for name in (
-    "bumpiness", "fresnel", "specMapIntMask", "emissiveMultiplier", "emissiveColorMultiplier")}
+    "bumpiness", "fresnel", "specMapIntMask", "emissiveMultiplier", "emissiveColorMultiplier", "emissiveGammaExponent")}
 DIFFUSE = "c8e8c282"
 SPECULAR = "c6f46e79"
 NORMAL = "1e77bf4c"
@@ -39,6 +39,7 @@ def _check_links(material, appearance):
     for key, ref in (("baseColorTexture", pbr.get("baseColorTexture")),
                      ("metallicRoughnessTexture", pbr.get("metallicRoughnessTexture")),
                      ("normalTexture", material.get("normalTexture")),
+                     ("opacityTexture", material.get("_glassCoverage")),
                      ("emissiveTexture", material.get("emissiveTexture")),
                      ("specularTexture", material.get("_gtaSurface", {}).get("map"))):
         if ref is None:
@@ -125,7 +126,7 @@ def _owned_textures(f, textures):
     return {p: name for name, (_, p) in textures.items()}
 
 
-def _generated(f, shader, donor, template, owned, auxiliary=None, layered=False):
+def _generated(f, shader, donor, template, owned, auxiliary=None, layered=False, signal=None):
     family = f"{struct.unpack_from('<I', f.v, shader)[0]:08x}"
     original = donor["record_off"]
     info, old = f.ptr(shader+32), f.ptr(original+32)
@@ -146,8 +147,8 @@ def _generated(f, shader, donor, template, owned, auxiliary=None, layered=False)
         elif obj != f.ptr(previous+offset):
             raise ValueError("Native sampler references an unknown texture")
     required = {DIFFUSE}
-    if layered:
-        from native_finishes import COLOUR, SPECULAR as SPEC_PAIR, NORMAL as NORMAL_PAIR
+    from native_finishes import COLOUR, SPECULAR as SPEC_PAIR, NORMAL as NORMAL_PAIR
+    if layered or (family=="476ac73a" and (SPEC_PAIR | NORMAL_PAIR) & bindings.keys()):
         for pair in (COLOUR, SPEC_PAIR, NORMAL_PAIR):
             required.update(pair)
             if len({bindings.get(key) for key in pair}) != 1:
@@ -156,10 +157,15 @@ def _generated(f, shader, donor, template, owned, auxiliary=None, layered=False)
         required.update(template["textures"].keys() & {"346394ea", "7d4f12e2"})
     else:
         required.add(SPECULAR)
-    if family == "412da645" or (family in {"fa9cc069", "5a693bbe"} and NORMAL in template["textures"]):
+    if family == "412da645" or (family in {"fa9cc069", "5a693bbe", "29648098"} and NORMAL in template["textures"]):
         required.add(NORMAL)
-    if family == "5a693bbe":
+    if family in {"5a693bbe","29648098"}:
         required.add(EMISSION)
+    if family=="29648098":
+        pair = bindings.get(DIFFUSE), bindings.get(EMISSION)
+        expected = tuple(owned[p] for p in signal) if signal is not None else (pair[0], pair[0])
+        if pair != expected:
+            raise ValueError("Switched lamp samplers do not match the generated lens and emission masks")
     if missing := required - bindings.keys():
         raise ValueError(f"Missing generated texture or unexpected donor inheritance: {sorted(missing)}")
     values = _constants(f, shader, donor["constants"])
@@ -169,6 +175,11 @@ def _generated(f, shader, donor, template, owned, auxiliary=None, layered=False)
         required_params.setdefault(family, set()).add("bumpiness")
     if missing := required_params.get(family, set()) - values.keys():
         raise ValueError(f"Missing native shader parameters: {sorted(missing)}")
+    if family == "5a693bbe" and tuple(values["emissiveColorMultiplier"]) != (1., 1., 1.):
+        raise ValueError("Unexpected second colour multiplier on an imported emission sampler")
+    if family in {"5a693bbe","29648098"} and "emissiveGammaExponent" in template["parameters"]:
+        if tuple(values.get("emissiveGammaExponent", ())) != (1., 1., 1.):
+            raise ValueError("Unexpected second transfer curve on sRGB emission")
     changed = {k: v for k, v in values.items() if v != template["parameters"][k]}
     return dict(shader=family, generatedTextures=bindings, neutralAuxiliary=neutral, changedParameters=changed,
                 inheritedTextures={k:v for k,v in template["textures"].items() if k not in bindings and k not in neutral})
@@ -246,7 +257,12 @@ class ConversionReport:
             key = node, index
             if key in self.wheel_joints and bones[joint] != self.wheel_joints[key]:
                 raise ValueError(f"Incorrect wheel joint for primitive {key}")
-            triangles[key] += faces
+            # The encoder verifies the winding, positions and opposite normals
+            # of generated backs against the very same section before encoding.
+            backs = getattr(writer, "section_backs", {}).get(geom, 0)
+            if type(backs) is not int or not 0 <= 2 * backs <= faces:
+                raise ValueError("Invalid generated backface count")
+            triangles[key] += faces - backs
             expected = self.doc["accessors"][prim.get("indices", attrs["POSITION"])]["count"]//3
             if triangles[key] > expected:
                 raise ValueError(f"Source primitive {key} emitted more than once")
@@ -254,7 +270,8 @@ class ConversionReport:
             sections.append(dict(node=node, nodeName=n.get("name"), mesh=mesh,
                                  meshName=self.doc["meshes"][mesh].get("name"), primitive=index,
                                  sourceMaterial=source, attributes=attrs, decision=slot, nativeSlot=native,
-                                 joint=bones[joint], vertices=vertices, triangles=faces))
+                                 joint=bones[joint], vertices=vertices, triangles=faces,
+                                 **({"generatedBackfaces": backs} if backs else {})))
         if missing := self.bindings.keys() - assignments.keys():
             raise ValueError(f"Missing imported wheel primitives: {sorted(missing)}")
         for key, slots in assignments.items():
@@ -274,14 +291,19 @@ class ConversionReport:
         owned = _owned_textures(f, compiler.textures)
         templates, materials, levels = {}, [], {}
         slots = {s["record_off"]: i for i, s in enumerate(shaders)}
+        shared = {}
         for i, (decision, donor) in enumerate(zip(self.data["decisions"], compiler.templates, strict=True)):
             native = writer.slot_base+i
             shader = f.ptr(table+8*native)
-            slot = slots[donor["record_off"]]
+            slot = (shared.setdefault(donor["record_off"],-1-len(shared))
+                    if donor.get("sharedTemplate") else slots[donor["record_off"]])
             if slot not in templates:
                 templates[slot] = _template(f, donor)
+                if slot<0:
+                    templates[slot]["sourceFingerprint"] = donor["sharedTemplate"]
             actual = _generated(f, shader, donor, templates[slot], owned,
-                                getattr(compiler,"auxiliary",{}), i in getattr(compiler,"surface_slots",()))
+                                getattr(compiler,"auxiliary",{}), i in getattr(compiler,"surface_slots",()),
+                                getattr(compiler,"signal_inputs",{}).get(i))
             if actual["shader"] != decision["classification"]["shader"]:
                 actual["substitution"] = "Requested native family unavailable on this LOD"
             materials.append(dict(nativeSlot=native, template=slot, **actual))

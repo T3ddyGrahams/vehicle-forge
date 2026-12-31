@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from .core import HOME, load, save, digest
 from reference_data import environment
-from . import platform_support
+from . import platform_support, runner_adapters as adapters
 
 REFERENCE = "reference"
 # Verified title storage for the two ABI-1 adapters on build 1.0.2.1.
@@ -30,7 +30,10 @@ def archive_in_use(archive, current):
         if key == current or not path.exists():
             continue
         try:
-            if archive.samefile(load(path)["privateArchive"]):
+            other = load(path)
+            if other.get("nativeMod") is True and "privateArchive" not in other:
+                continue
+            if archive.samefile(other["privateArchive"]):
                 return True
         except FileNotFoundError:
             continue
@@ -135,7 +138,13 @@ def target_error(target, info):
     if target != verified:
         return (f"Selected {target}, but this executable is {verified}. "
                 "Choose a matching installation or explicitly use the detected version.")
+    if info.get("native_repair"):
+        return info["error"] or "Review and repair the installed mod first."
     if info.get("stock_target"):
+        if info.get("native_offer"):
+            return "Choose Check and prepare to set up Vehicle Forge in the runner’s mods folder."
+        if info.get("installation_issue"):
+            return info["installation_issue"]
         if info.get("source_build"):
             return "Choose Check and prepare to review the player and its VISE pairing."
         if not info.get("support_available"):
@@ -171,6 +180,8 @@ def label(key):
     profile=load(directory(key)/"runner.json")
     if profile.get("label"):
         return profile["label"]
+    if profile.get("nativeMod") is True:
+        return f"Native mod · {managed_player.installation(Path(profile['executable'])).name}"
     if profile.get("managedSourceSha256"):
         return f"Private player · {managed_player.installation(Path(profile['originalRunner'])).name}"
     # A display hint only. Never infer compatibility or approval from a path.
@@ -201,18 +212,11 @@ def retire(key):
 def add(path):
     path=Path(path).resolve(strict=True)
     if path.is_dir():
-        from .player import HOSTS as PLAYERS
-        candidates = []
-        folders = [path]
-        if (path / "bin").is_dir() and (path / "bin").resolve() == path / "bin":
-            folders.append(path / "bin")
-        for f in (file for folder in folders for file in folder.glob("*.exe")):
-            if f.is_symlink() or not f.is_file():
-                continue
-            fingerprint = digest(f)
-            if fingerprint in HOSTS or fingerprint in PLAYERS or approval(f, fingerprint):
-                candidates.append(f)
-        candidates=managed_player.prefer_standard(candidates)
+        from .runner_selection import folder_candidates
+        found, hints, issues = folder_candidates(path, diagnostics=True)
+        candidates = found + hints
+        if not candidates:
+            raise ValueError(issues[0] if issues else "No runner executable found.")
         if len(candidates)!=1:raise ValueError("Select a folder containing one compatible runner.")
         path=candidates[0]
     if path.suffix.lower()!=".exe" or not path.is_file():
@@ -221,6 +225,16 @@ def add(path):
         if managed_player.identify(path, digest(path)):
             managed_player.check_location(path)
     recovery = False
+    unbound = None
+    disconnected = []
+    # A verification-only entry may have been saved while the new digest was
+    # unknown. Prefer the installed library as soon as the update is trusted.
+    from .runner_update import candidate
+    for key in profiles():
+        if key != REFERENCE:
+            original = load(directory(key)/"runner.json")
+            if original.get("originalRunner") and Path(original["originalRunner"]) == path and candidate(key, original):
+                return key
     for key in profiles():
         if key == REFERENCE:
             if (directory(key)/"multi-host.json").exists() and executable(key).resolve()==path:
@@ -233,9 +247,19 @@ def add(path):
                 required_layered(key, saved)
                 return key
             continue
+        if saved.get("nativeMod") and not Path(saved["executable"]).exists():
+            disconnected.append((key, saved))
         if Path(saved["executable"]).resolve() == path:
-            return key
+            if saved.get("managedSourceSha256") or saved.get("nativeMod"):
+                return key
+            # A saved inspection can sort ahead of the installed player after migration.
+            unbound = unbound or key
+            continue
         if saved.get("managedSourceSha256") and Path(saved["originalRunner"]) == path:
+            if digest(path) != saved["managedSourceSha256"]:
+                # A different installation must never inherit an approval, private player or binding.
+                recovery = True
+                continue
             managed_player.check_source(path, saved["managedSourceSha256"])
             if saved.get("originalVfs") is True:
                 # A version change or damaged player must never replace a previously
@@ -246,6 +270,12 @@ def add(path):
                     recovery = True
                     continue
             return key
+    for key, saved in disconnected:
+        from .mod_service import remember_move
+        if remember_move(directory(key), saved, path):
+            return key
+    if unbound:
+        return unbound
     key=hashlib.sha256(str(path).casefold().encode()).hexdigest()[:24]
     root=directory(key)
     # A same-family upgrade keeps the profile ID of the previous executable.
@@ -318,9 +348,19 @@ def add_alternate(key):
         record = directory(key) / "runner.json"
         player.regular(record)
         current = load(record)
-        original, layered = _verified_original(key, current)
-        target = managed_player.check_source(original, current["managedSourceSha256"])
-        if not stock_player.available(original, target, current["managedSourceSha256"]):
+        if current.get("nativeMod"):
+            from . import mod_service
+            pair = mod_service.target(directory(key))
+            original, fingerprint = Path(pair["path"]), pair["hostSha256"]
+            # The separate profile must prepare its own proxy and session.
+            # Use the same version of Vise Forge while keeping identity,
+            # library and authorization separate.
+            layered = False
+        else:
+            original, layered = _verified_original(key, current)
+            fingerprint = current["managedSourceSha256"]
+        target = managed_player.check_source(original, fingerprint)
+        if not stock_player.available(original, target, fingerprint):
             raise ValueError("Select the complete matching original runner folder.")
         primary = current.get("alternateOf")
         # Legacy experimental secondaries keep their old key and approval.
@@ -337,6 +377,14 @@ def add_alternate(key):
             saved = load(active_file if active_file.exists() else inactive)
             if saved.get("alternateOf") != (None if primary else key):
                 raise ValueError("This runner folder belongs to a different profile.")
+            if primary and saved.get("nativeMod") is True:
+                from . import mod_service
+                pair = mod_service.target(root)
+                if Path(pair["path"]) != original or pair["hostSha256"] != fingerprint:
+                    raise ValueError("Restore the matching original runner before switching.")
+                if inactive.exists():
+                    inactive.rename(active_file)
+                return other
             if "managedSourceSha256" in saved:
                 source, mode = _verified_original(other, saved)
             else:
@@ -380,9 +428,13 @@ def detect(*, auto_select=True):
 def inspect(key, *, display=False):
     root=directory(key)
     path=executable(key)
+    if display and key != REFERENCE and not path.is_file():
+        from .mod_service import relocation
+        path = relocation(root, load(root / "runner.json")) or path
     fingerprint=digest(path)
     from . import stock_player
     private = False
+    update = False
     original_vfs = False
     layered = False
     original = None
@@ -391,11 +443,19 @@ def inspect(key, *, display=False):
         binding = load(root/"runner.json")
         required = required_layered(key, binding)
         if "managedSourceSha256" in binding and path != Path(binding["originalRunner"]):
-            managed_player.check_binding(root, binding)
-            original_vfs = bool(binding.get("originalVfs"))
-            layered = original_vfs and binding.get("layeredVfs") is True
-            original = binding["originalRunner"]
-            private = True
+            if display and binding.get("originalVfs") and binding["managedSourceSha256"] != digest(Path(binding["originalRunner"])):
+                from .runner_update import candidate
+                replacement = candidate(key, binding)
+                if not replacement:
+                    raise ValueError("The original runner changed. Verify its folder or restore the original version to reuse this player.")
+                path, fingerprint = replacement
+                update = True
+            else:
+                managed_player.check_binding(root, binding)
+                original_vfs = bool(binding.get("originalVfs"))
+                layered = original_vfs and binding.get("layeredVfs") is True
+                original = binding["originalRunner"]
+                private = True
     stock_target = managed_player.identify(path, fingerprint) if not private else None
     name,abi=HOSTS.get(fingerprint,("Unknown executable",0))
     spec=PROFILES.get(name)
@@ -418,6 +478,11 @@ def inspect(key, *, display=False):
         name = eligible + " · VISE setup required"
     # Resolve once from trusted evidence, independently of display names and file version metadata.
     profile_id = spec.profile_id if spec else local["runner"] if local else eligible
+    if not profile_id and not abi:
+        profile_id = stock_target or (managed_player.identify(path, fingerprint) if original_vfs else None)
+        if profile_id:
+            recognized = True
+            name = adapters.label(profile_id)
     pair,missing=component_pair(fingerprint,{name:path.parent/name for name in COMPONENTS},path)
     if original_vfs:
         # The approved original program and VISE are scoped to this private
@@ -442,7 +507,7 @@ def inspect(key, *, display=False):
     elif not config.exists():
         error="No modded game environment configured"
     try:
-        if config.exists():
+        if config.exists() and not update and (key == REFERENCE or not binding.get("nativeMod")):
             cfg=load(config)
             base=Path(cfg["root"]).resolve(strict=True)
             args=cfg["arguments"]
@@ -456,7 +521,11 @@ def inspect(key, *, display=False):
                 title = Path(args[1])
                 from .library import ordinary_path
                 ordinary_path(title, missing=True)
-                source_title = Path(cfg["sharedGameSource"]) / title.name
+                source_root = cfg.get("sharedGameSource")
+                if not isinstance(source_root, str) or not Path(source_root).is_absolute():
+                    raise ValueError("Original game binding missing. Reconnect Original game files in Runner setup "
+                                     "and prepare this runner again.")
+                source_title = Path(source_root) / title.name
                 ordinary_path(source_title)
             else:
                 title = Path(args[1]).resolve(strict=True)
@@ -480,11 +549,9 @@ def inspect(key, *, display=False):
                     if overlay:
                         if title.parent!=source:
                             raise ValueError("Overlay profile must launch the verified original title")
-                        from workspace_paths import state
-                        roots=[HOME,*map(Path,state(HOME)["locations"].values())]
-                        expected={p/"GameEnvironments"/(key+"-overlay") for p in roots}
-                        if archive.parent not in expected:
-                            raise ValueError("Private startup archive is outside a registered workspace")
+                        from .game_environment import destination_for
+                        if archive.parent != destination_for(HOME, key, source, overlay=True):
+                            raise ValueError("The private archive belongs to another workspace. Prepare this runner again.")
                         validate_overlay(source,archive.parent)
                     elif original_vfs:
                         from .game_environment import validate_session
@@ -493,12 +560,10 @@ def inspect(key, *, display=False):
                         validate_view(source,title.parent)
                 elif overlay:
                     raise ValueError("Missing protected original GameData binding")
-                from workspace_paths import state
-                locations=state(HOME)["locations"].values()
-                allowed={root.parent/"session",*(Path(p)/"RunnerSessions"/key/"session" for p in locations)}
-                if base not in allowed or archive_in_use(archive,key):
+                from .package_storage import runtime_data
+                if base != runtime_data(root).parent/"session" or archive_in_use(archive,key):
                     error="A separate modded game environment and runner session are required"
-                if args!=["run",str(title),"--execute","--","-skipToIIS"]:
+                if args != adapters.args(profile_id, title):
                     error="Unexpected title invocation"
                 if cfg["provider"]!=PROVIDER or (base/cfg["provider"]).resolve()!=base/cfg["provider"]:
                     error="Unsafe provider directory"
@@ -523,14 +588,22 @@ def inspect(key, *, display=False):
         error = str(exc) or "Invalid isolated game profile"
     # Display can report runtime dependencies independently of other blockers.
     # Only the existing ABI/title/profile success path can affect launch readiness.
+    # Stock eligibility is independent of the legacy ABI-1 build manifest.
+    original_candidate = stock_player.eligible(stock_target, fingerprint)
+    issue, runner_sizes = stock_player.check_installation(path, stock_target) if original_candidate else ("", None)
+    direct = original_candidate and not issue
     dependency_status = "not-checked"
     runtime_missing = []
     runtime_recovery = ""
-    if not error or display:
+    if not error or display or original_candidate:
         from .runner_dependencies import requirements, runtime_errors, recovery_message
         runner = profile_id if profile_id != "larp-city" else None
-        if original_vfs:
+        if original_vfs or direct:
             dependency_status = "available"  # Exact original inventory verified above.
+        elif issue:
+            dependency_status, runtime_missing, runtime_recovery = "missing", [issue], issue
+        elif adapters.is_darner(runner) or adapters.dynamic(runner):
+            dependency_status = "missing"
         elif runner:
             revision = RUNNER_PROFILES[runner][0]
             try:
@@ -553,16 +626,17 @@ def inspect(key, *, display=False):
     pairing_status = "not-authorized" if not (abi or original_vfs) else "mismatch" if missing else "verified"
     if stock_target:
         original = str(path)
-    support_available = bool(stock_target and (managed_player.archive(stock_target).is_file()
-                                               or (managed_player.folder_for(key) / (RUNNER_PROFILES[stock_target][1] + ".exe")).is_file()))
+    support_available = direct
     source_build = source_cached = False
     component = None
-    direct = stock_player.available(path, stock_target, fingerprint)
-    if required is not None and not private and not direct:
+    if required is not None and not private and not original_candidate:
         raise ValueError("This alternate profile requires the complete original runner installation.")
-    if direct:
-        support_available = True
-    elif stock_target:
+    if original_candidate:
+        error = issue or ("Review the runner update." if update else
+                          "Choose Check and prepare to set up a private copy of this original runner.")
+    elif stock_target and stock_target in managed_player.INVENTORIES:
+        support_available = (managed_player.archive(stock_target).is_file()
+                             or (managed_player.folder_for(key) / path.name).is_file())
         from .source_player import possible, pointer
         from .player_component import available
         source_cached = pointer(stock_target).is_file()
@@ -572,7 +646,16 @@ def inspect(key, *, display=False):
         developer = os.environ.get("VEHICLE_FORGE_DEVELOPER_BUILD") == "1"
         source_build = ((source_cached and not managed_player.archive(stock_target).is_file())
                         or (developer and not support_available and possible(stock_target)))
-    return dict(stock_target=stock_target,private_player=private,original_path=original,
+    from .runner_identity import identify, compatibility_state
+    identity = identify(path, fingerprint) if display and not recognized else None
+    if identity and identity.family:
+        name = identity.title
+        error = identity.message
+    reviewable = False
+    if identity and adapters.adapter(identity.family) and not identity.problem:
+        reviewable = not adapters.probe(path, identity.family)
+    row = dict(identity=identity, stock_target=stock_target,private_player=private,original_path=original,
+        runner_update=update, reviewable=reviewable,
         original_vfs=original_vfs, layered_vfs=layered, prepare_original=direct,
         required_layered=None if private else required,
         source_build=source_build,source_cached=source_cached,
@@ -582,10 +665,11 @@ def inspect(key, *, display=False):
         profile_id=profile_id, startup_archive_overlay=bool(local and local.get("startupArchiveOverlay")==1),
         recognized=recognized,pairing_status=pairing_status,
         dependency_status=dependency_status,runtime_missing=runtime_missing,runtime_recovery=runtime_recovery,
-        sha256=fingerprint,version=spec.version if spec else RUNNER_PROFILES[profile_id][2] if profile_id else "unknown",
+        sha256=fingerprint,version=spec.version if spec else adapters.version(profile_id) if profile_id else "unknown",
         capabilities=["profile", "package-v1", "original-vfs"] if original_vfs else list(spec.capabilities) if spec else ["profile", "package-v1", "startup-v1"] if local else [],
         packages=[1] if original_vfs else list(spec.packages) if spec else [1] if local else [],
-        limitations=("Private game view requires Windows hardlinks on the game drive." if direct or original_vfs
+        limitations=("Original installation remains read only." if issue else
+                     "Private game view requires Windows hardlinks on the game drive." if direct or original_vfs
                      else "Verified player cache. Separate review required." if source_build and source_cached
                      else "Isolated local compilation and separate review required." if source_build
                      else "Missing startup notification and private archive redirection." if stock_target and not support_available
@@ -597,6 +681,54 @@ def inspect(key, *, display=False):
         runtime="Optional diagnostics off" if original_vfs or eligible and (not local or local.get("scope")=="upstream-097-player") else
             "missing or incompatible" if "plugins/vehicle_runtime.asi" in missing else pair.get("plugins/vehicle_runtime.asi","")[:12],
         vise="missing or incompatible" if any("vise" in f or "xinput" in f for f in missing) else pair.get("vise_core.dll","")[:12])
+
+    if runner_sizes:
+        row["runner_payload"], row["runner_space"] = runner_sizes
+    if identity and identity.version:
+        row["version"] = identity.version
+    row["compatibility_state"] = compatibility_state(row)
+    if issue:
+        row["installation_issue"] = issue
+    if direct or original_vfs:
+        contract = adapters.adapter(profile_id)
+        row["interfaces"] = dict(architecture="x64", startup="private game view", config=contract.config,
+                                 components=contract.components or ".", arguments=adapters.args(profile_id, path.parent / "game_scarlett_master.exe")[2:])
+    if key != REFERENCE and (binding.get("nativeMod") or (direct and not update)):
+        from .mod_service import annotate
+        annotate(root, binding, row)
+        if adapters.direct_title(profile_id):
+            # This host starts the native title directly. A classic proxy
+            # installation would pass the wrong command line and startup ABI.
+            row.update(prepare_original=False, support_available=bool(row.get("native_offer")),
+                       player_eligible=False)
+            if not row.get("native_offer") and not row.get("native_mod"):
+                row["error"] = row.get("native_unavailable") or row["error"]
+        row["compatibility_state"] = compatibility_state(row)
+    if key != REFERENCE and (original_candidate or binding.get("nativeMod") or original_vfs):
+        from . import graphics_runtime
+        try:
+            graphics_runtime.prerequisites(path)
+        except (ValueError, OSError) as exc:
+            row.update(system_dependency=str(exc), dependency_status="missing",
+                       runtime_missing=[str(exc)], runtime_recovery=str(exc))
+            if not row.get("error"):
+                row["error"] = str(exc)
+    if key != REFERENCE and binding.get("alternateOf"):
+        parent = directory(binding["alternateOf"]) / "runner.json"
+        if parent.is_file():
+            from . import player
+            player.regular(parent)
+            row["native_primary"] = load(parent).get("nativeMod") is True
+    if adapters.dynamic(profile_id):
+        row["origin_source"] = (adapters.release(profile_id) or {}).get("source")
+        row["origin_unverified"] = row["origin_source"] == adapters.UNVERIFIED
+        if key != REFERENCE and row["origin_unverified"] and private:
+            row["trusted_local"] = binding.get("localTrust") == fingerprint
+        if row["origin_unverified"]:
+            row["compatibility_state"] = adapters.ORIGIN_WARNING
+    row["compatibility"] = adapters.classify(row).value
+    return row
+
 
 def diagnostics(key):
     from .package_storage import installed
@@ -610,6 +742,8 @@ def diagnostics(key):
             receipt = base / "studio-active.json"
             if receipt.is_file():
                 info["lastSessionStartup"] = package_status.startup_evidence(log, load(receipt))
+    if info.get("identity"):
+        info["identity"] = vars(info["identity"])
     return json.dumps(dict(info,profile=label(key),library=str(installed(base))),indent=2)
 
 def require(key):
@@ -704,10 +838,7 @@ def configure(key, title, *, shared_game_source=None, overlay_archive=None, sess
     from .package_storage import runtime_data
     base=runtime_data(home).parent/"session"
     if session is not None:
-        from workspace_paths import state
-        roots=state(HOME)["locations"].values()
-        allowed={home.parent/"session",*(Path(p)/"RunnerSessions"/key/"session" for p in roots)}
-        if overlay_archive is None or session.resolve(strict=True) not in allowed:
+        if overlay_archive is None or session.resolve(strict=True) != base:
             raise ValueError("The existing runner session cannot be reused")
         base=session.resolve(strict=True)
     provider=PROVIDER
@@ -721,7 +852,7 @@ def configure(key, title, *, shared_game_source=None, overlay_archive=None, sess
     env={} if direct else dict(VISE_NOTIFY_ONLY="1",VISE_PRIVATE_EARLY_FRAGMENTS="1")
     env.update(LARP_CACHE_DIR=str(base/"cache"),LARP_DATA_DIR=str(base/"data"))
     cfg=dict(root=str(base),process=Path(info["path"]).name,privateArchive=str(pack),
-             arguments=["run",str(title),"--execute","--","-skipToIIS"],
+             arguments=adapters.args(info.get("profile_id"), title),
              provider=provider,lastBody=BASE_SHA,environment=env)
     if shared_game_source is not None:
         source=Path(shared_game_source).resolve(strict=True)

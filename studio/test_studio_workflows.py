@@ -91,7 +91,7 @@ class StudioWorkflows(unittest.TestCase):
         with patch("vehicle_runtime.platform_support.IS_WINDOWS", False), \
                 patch("design.QFont", wraps=QFont) as font:
             for code in (*GLYPHS, 0xe710, 0xe8e5, 0xe74e, 0xe7a7, 0xe7a6, 0xe70d):
-                with self.subTest(code=hex(code)):
+                with self.subTest(code=code):
                     self.assertFalse(icon(code).pixmap(19, 19).isNull())
             font.assert_not_called()
 
@@ -136,7 +136,7 @@ class StudioWorkflows(unittest.TestCase):
         ui = Mock()
         with patch("gta5_import.import_vehicle") as gta, patch("import_dialog.open_source") as glb, \
                 patch("import_dialog.diagnostics") as review, tempfile.TemporaryDirectory() as folder:
-            for path in (Path("a.zip"), Path("a.RAR"), Path("dlc.rpf"), Path(folder)):
+            for path in (Path("a.zip"), Path("a.RAR"), Path("a.7z"), Path("dlc.rpf"), Path(folder)):
                 auto_import(ui, path)
                 gta.assert_called_with(ui, path)
             glb.assert_not_called()
@@ -144,7 +144,7 @@ class StudioWorkflows(unittest.TestCase):
                 auto_import(ui, source)
                 glb.assert_called_with(ui, Path(source))
                 review.assert_not_called()  # Optional from the Vehicle menu.
-            self.assertEqual(gta.call_count, 4)
+            self.assertEqual(gta.call_count, 5)
 
     def test_filtered_choice_preserves_full_path_and_edition(self):
         choices = [("one/a.yft","Legacy"),("two/a.yft","Enhanced")]

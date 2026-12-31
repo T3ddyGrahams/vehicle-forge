@@ -12,10 +12,39 @@ def needs_player_setup(info):
                 and not player_runtime_blocked(info))
 
 
+def origin_status(info):
+    """Origin, permission to use this copy and gameplay are different decisions."""
+    if info.get("origin_unverified"):
+        if (info.get("pairing_status") == "verified" and
+                (info.get("native_mod") and info.get("native_approved") or info.get("trusted_local"))):
+            return "Trusted locally · publisher unverified"
+        if info.get("pairing_status") == "verified":
+            return "Publisher unverified"
+        return "Publisher unverified · local trust required"
+    if info.get("origin_source") == "independent SHA-256":
+        return "Independent checksum matched"
+    if info.get("origin_source") == "official release":
+        return "Official release matched"
+    if info.get("prepare_original") or info.get("original_vfs"):
+        return "Known runner files matched"
+    return ""
+
+
 def setup_blocker(info):
+    if info.get("native_repair"):
+        return info.get("error") or "Review and repair the installed Vehicle Forge mod."
+    if info.get("native_offer"):
+        from vehicle_runtime.runner_adapters import direct_title
+        if direct_title(info.get("profile_id")):
+            return "Install the mod in the private player. Use Launch Game in Studio."
+        return "Studio checks the original runner and installs Vehicle Forge in its mods folder. You can play with Studio closed."
+    if info.get("installation_issue"):
+        return info["installation_issue"]
+    if info.get("runner_update"):
+        return "Review the updated runner to reuse the existing vehicles and settings. The previous player is kept for recovery."
     if info.get("prepare_original"):
-        return ("Studio can use your original runner in a private folder with Vise Forge. "
-                "The game drive needs hardlink support and 4.5 GiB of free space.")
+        reason = info.get("native_unavailable") or info.get("native_note", "")
+        return " ".join(filter(None, (reason, "A separate player uses a private archive on a game drive with hardlinks.")))
     if info.get("stock_target"):
         if info.get("source_build"):
             if info.get("source_cached"):
@@ -50,6 +79,10 @@ def format_status(info):
     runner = runner.replace("larp-city (local evaluation)", "LARP City (local evaluation)")
     runner = runner.replace("Vodka 0.7.2 stock", "Vodka (stock)")
     runner = runner.replace("Vodka 0.7.2 experimental", "Vodka (experimental)")
+    evidence = info.get("identity")
+    if evidence and evidence.family and not recognized:
+        return "\n".join((evidence.message, "Identification · " + (evidence.source or "Unverified"),
+                          "Startup disabled · Unverified host fingerprint"))
     version = info["version"] if recognized else "unknown"
     game = info["game"]
     abi = info["abi"]
@@ -63,13 +96,38 @@ def format_status(info):
         "unknown": f"Unsupported fingerprint (required build {BUILD})",
     }.get(game, game)
     lines.append("Detected game title build · " + title)
+    if info.get("origin_unverified"):
+        from vehicle_runtime.runner_adapters import ORIGIN_WARNING
+        lines.append("Warning · " + ORIGIN_WARNING)
+    if info.get("native_offer") or info.get("installation_issue"):
+        from vehicle_runtime.runner_adapters import GAMEPLAY, direct_title
+        stage = "Detected"
+        if info.get("installation_issue") or info.get("native_repair"):
+            stage = "Check installation"
+        elif info.get("native_offer"):
+            stage = info.get("native_evidence") or "Installation supported"
+        if info.get("architecture") in ("x86", "arm64", "ARM64"):
+            stage = "Known incompatible architecture"
+        suffix = ("Gameplay verified on reference profile" if info.get("profile_id") in GAMEPLAY
+                  else "Experimental · gameplay unconfirmed")
+        lines.append(f"Validation · {stage} · {suffix}")
+        if direct_title(info.get("profile_id")):
+            lines.append("LMB Native Setup · private direct player · use Launch Game in Studio")
+    if origin := origin_status(info):
+        lines.append("Runner origin · " + origin)
+    if info.get("native_offer"):
+        lines.append("Mods folder · " + info["native_offer"]["mods"])
+        if not info.get("native_mod"):
+            lines.append(setup_blocker(info))
+            return "\n".join(lines)
     if info.get("stock_target"):
         lines.extend(["Original installation · read only", setup_blocker(info)])
         return "\n".join(lines)
     pending = needs_player_setup(info)
     blocked = player_runtime_blocked(info)
     if game == "unconfigured" and supports_startup(info) and not pending and not blocked:
-        actions.append("Open Runner Setup and prepare the modded game environment.")
+        actions.append("Connect the installed mod to the original game folder." if info.get("native_mod") else
+                       "Open Runner Setup and prepare the modded game environment.")
     elif game == "unavailable":
         actions.append("Check the configured modded game environment and profile.")
     elif game == "unknown":
@@ -79,6 +137,11 @@ def format_status(info):
         startup = "Unknown · host fingerprint is unrecognized"
     elif info.get("player_eligible") and not abi:
         startup = "Adapted runner · activation pending"
+    elif info.get("native_mod"):
+        from vehicle_runtime.runner_adapters import direct_title
+        startup = ("Private direct player · native mods folder and Vise Forge streaming"
+                   if direct_title(info.get("profile_id")) else
+                   "Original runner · native mods folder and Vise Forge streaming")
     elif info.get("original_vfs"):
         startup = "Original runner · protected game folder and VISE streaming"
     elif not abi:
@@ -97,6 +160,9 @@ def format_status(info):
     if pending:
         pairing_text = "Original VISE 0.9.7 setup required"
         actions.append("Choose Check and prepare to verify the six player files and review the pairing.")
+    if info.get("origin_unverified") and pairing == "verified":
+        pairing_text = ("Integration files match the selected mod" if info.get("native_mod") else
+                        "Integration files match the private copy")
     lines.append("Component pairing · " + pairing_text)
     if info.get("provider"):
         lines.append("Integration · " + info["provider"])
@@ -114,15 +180,21 @@ def format_status(info):
         "not-checked": "Not checked (no recognized dependency profile)",
         "unavailable": "Could not complete the dependency check",
     }[dependencies]
+    if info.get("origin_unverified") and dependencies == "available":
+        dependency_text = "Required files match the local inventory"
+    if info.get("graphics_action"):
+        dependency_text = info["graphics_action"]
     lines.append("Runtime dependency availability · " + dependency_text)
     if dependencies == "missing":
-        if abi or blocked:
+        if abi or blocked or info.get("graphics_action") or info.get("system_dependency"):
             actions.append(info["runtime_recovery"])
         else:
             actions.append("Select a complete adapted installation.")
     elif dependencies == "unavailable":
         actions.append(info["runtime_recovery"])
-    if blocked:
+    if info.get("graphics_action"):
+        lines.append("Native add-on readiness · Direct3D preparation required")
+    elif blocked:
         lines.append("Native add-on readiness · Blocked by local runner files")
     elif pending and info["error"] == "No verified synchronous startup adapter for this executable":
         lines.append("Native add-on readiness · Blocked until VISE setup is complete")

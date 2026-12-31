@@ -3,6 +3,7 @@ import hashlib
 from pathlib import Path
 
 TIERS=("_hi","_mid","")
+RETAINED_PROFILES=frozenset(("deviant",))
 FIXED_PROFILES=frozenset(("schafter3","italirsx"))
 # Source, stock class and occupant layout from the pinned 1.0.2.1 definitions.
 LAYOUTS={"super_low":("tempesta",7,0x8b20ea40), "schafter3":("schafter3",6,0x5633cf1b)}
@@ -31,15 +32,48 @@ PINS={
                 "dd722e27452b19f4a89fde2f213c242e44a44099bedae9d89134e0fac95ad5e3"),
 }
 
+def source_id(donor):
+    """Allow structural probes only for identities with a pinned component catalogue."""
+    if isinstance(donor,str) and donor in PINS:
+        return donor
+    from donor_sources import lookup
+    if not lookup(donor).catalogue:
+        raise ValueError(f"No native component catalogue for {donor!r}")
+    return donor
+
+
+def supported(donor):
+    from donor_support import eligible
+    return isinstance(donor,str) and (donor in PINS or donor in eligible())
+
+
 def require(donor):
-    if not isinstance(donor,str) or donor not in PINS:
+    if not supported(donor):
         raise ValueError(f"Unsupported native donor {donor!r}")
     return donor
+
+
+def source_pins(donor):
+    if require(donor) in PINS:
+        return PINS[donor][:4]
+    from donor_sources import lookup
+    return lookup(donor).pins
+
+
+def requested_wheels(cfg):
+    if cfg.get("wheel_source","imported") == "native":
+        return "native"
+    return "mixed" if cfg.get("retain_native_tyres") else "imported"
+
+
+def fingerprint(donor):
+    return hashlib.sha256("".join(source_pins(donor)).encode("ascii")).hexdigest()
+
 
 def occupant_profile(donor, layout):
     if layout is None:
         return None
-    if layout not in LAYOUT_OPTIONS[require(donor)]:
+    if layout not in LAYOUT_OPTIONS.get(require(donor),()):
         raise ValueError(f"Unsupported occupant layout for {donor}. Select Template layout.")
     return LAYOUTS[layout]
 
@@ -54,13 +88,23 @@ def package_profile(row):
     if type(retain) is not bool:
         raise ValueError("Invalid window mode")
     occupant_profile(donor,row.get("occupantLayout"))
+    if donor not in PINS:
+        if (row.get("donorFingerprint")!=fingerprint(donor)
+                or row.get("privateHandlingInfo") is not True or row.get("handlingRevision")!=2
+                or row.get("deformationRevision")!=1 or row.get("meshletJointRevision")!=1
+                or retain or (row.get("panelSections") and "nativeArticulation" not in row)):
+            raise ValueError("This donor requires verified references, private handling and current geometry")
+        from donor_support import evidence
+        if "importedWheelAssembly" in row and evidence(donor)["mounts"]!=4:
+            raise ValueError("Additional axles and paired tyres require all native wheels")
     if donor in FIXED_PROFILES:
         if (row.get("omitVisuals") or "importedWheelAssembly" in row or "paintRGB" in row
                 or any(r.get("nativePart") is not None for r in row.get("materials",[]))):
             raise ValueError("Fixed-body profiles require native wheels and donor-compatible materials")
-        if retain or row.get("panelSections") or row.get("privateHandlingInfo") is not True or row.get("handlingRevision")!=2:
+        if (retain or (row.get("panelSections") and "nativeArticulation" not in row)
+                or row.get("privateHandlingInfo") is not True or row.get("handlingRevision")!=2):
             raise ValueError("Additional startup profiles require current private handling without retained glass")
-    if donor=="deviant":
+    if donor in RETAINED_PROFILES:
         if not retain or row.get("privateHandlingInfo") is not True or row.get("handlingRevision")!=2:
             raise ValueError("Deviant requires retained windows and current private handling")
         if any(row.get(k) for k in ("handlingOverrides","omitVisuals","occupantLayout","paintRGB")):
@@ -73,7 +117,7 @@ def package_profile(row):
     return donor
 
 def pinned_reference(donor,suffix,ref):
-    if ref["source_sha256"]!=PINS[require(donor)][TIERS.index(suffix)]:
+    if ref["source_sha256"]!=source_pins(donor)[TIERS.index(suffix)]:
         raise ValueError("Unexpected donor fragment "+donor+suffix)
 
 def info_path(folder,donor):
@@ -88,7 +132,7 @@ def check_inputs(donor,archive):
         pinned_reference(donor,suffix,ref)
     info=info_path(path.parent,donor)
     if (not info.is_file() or info.is_symlink() or info.stat().st_size>1024**2
-            or hashlib.sha256(info.read_bytes()).hexdigest()!=PINS[donor][3]):
+            or hashlib.sha256(info.read_bytes()).hexdigest()!=source_pins(donor)[3]):
         raise ValueError("Missing or incompatible "+info.name)
     clone(Path(archive),"vf_dependency_check",donor)
     data=Path(archive).with_name("data.rpf")

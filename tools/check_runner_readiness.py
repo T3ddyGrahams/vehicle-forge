@@ -44,6 +44,9 @@ def check_executable(path, expected):
 def check(archive, vodka, lmb):
     files = verify(archive)
     with zipfile.ZipFile(archive) as source:
+        inventory = "vehicle_runtime/stock-runtime.json"
+        if source.read("vehicle-forge-main/" + inventory).replace(b"\r\n", b"\n") != (ROOT / inventory).read_bytes().replace(b"\r\n", b"\n"):
+            raise ValueError("Check the same runner inventory as the ZIP.")
         for module in ("compatibility", "player", "managed_player", "source_player", "player_component", "runner_selection",
                        "runner_dependencies", "local_pairing", "stock_player", "stock_vfs", "runners",
                        "reference_host", "game_environment", "package_storage"):

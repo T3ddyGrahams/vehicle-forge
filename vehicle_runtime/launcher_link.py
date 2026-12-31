@@ -46,12 +46,22 @@ def stock_path(executable):
             return path
 
 
+def portable_config(stock):
+    """Check only the executable folder and a directly enclosing launcher root."""
+    folder = stock.parent
+    roots = (folder, folder.parent) if folder.name.casefold() == "bin" else (folder,)
+    for root in roots:
+        portable = root / "launcher-config.json"
+        if portable.is_file() or (root / "vodka-portable.txt").is_file():
+            ordinary_path(portable)
+            return portable
+
+
 def config_path(executable):
     stock = stock_path(executable)
     if stock:
-        portable = stock.parent / "launcher-config.json"
-        if portable.is_file() or (stock.parent / "vodka-portable.txt").is_file():
-            ordinary_path(portable)
+        portable = portable_config(stock)
+        if portable:
             return portable
     return Path(os.environ["APPDATA"]) / "app.skuza.vodka/launcher-config.json"
 
@@ -439,7 +449,8 @@ def save_play_shortcut(key, folder):
                  Path(cfg["privateArchive"]).parent, runners.executable(key).parent]
     if any(folder.resolve().is_relative_to(p.resolve()) for p in protected):
         raise ValueError("Choose a shortcut folder outside the game and runner installations.")
-    label = {"vodka-0.9.0":"VODKA 0.9.0", "lmb-0.8.1":"LARP More Better 0.8.1"}[target]
+    from .runner_selection import description
+    label = description(target).partition(" ·")[0]
     dest = folder / f"Play {label} - Vehicle Forge ({key[:6]}).lnk"
     ordinary_path(dest, missing=True)
     if dest.exists():
@@ -479,6 +490,8 @@ if ($read.TargetPath -ne $env:VF_PROGRAM -or $read.Arguments -cne $env:VF_OPTION
         if managed_binding(key) != (target, binding):
             raise ValueError("Runner changed during setup. Select it again.")
         stage.rename(dest)  # Windows rename refuses an existing destination.
+    from .maintenance import record_link
+    record_link(runners.HOME, dest)
     return dest
 
 

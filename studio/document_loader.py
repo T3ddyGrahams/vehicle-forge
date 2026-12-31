@@ -32,6 +32,9 @@ def read_document(path, *, review=False):
     if not imported:
         doc, data = read_geometry_source(src)
     cfg = p["config"]
+    if cfg.get("anchor_only") or getattr(doc,"_recovered_wheels",None) and cfg["wheels"]:
+        from fit_scene import upgrade_automatic_hubs
+        upgrade_automatic_hubs(doc,data,cfg)
     if imported and not cfg["wheels"]:
         from fit_scene import auto_fit
         cfg.update(auto_fit(doc, data, cfg) or detect_wheels(doc))
@@ -44,6 +47,15 @@ def read_document(path, *, review=False):
         if not review and not source_profile and cfg.get("wheels"):
             from import_rules import apply_verified
             apply_verified(p, doc, data)
+            if getattr(doc,"_recovered_wheels",None) and not cfg.get("anchor_only"):
+                from wheel_assembly import plan
+                try:
+                    selection=plan(doc,data,dict(cfg,wheel_source="imported"))
+                except ValueError:
+                    pass  # The source checker reports incomplete assemblies.
+                else:
+                    if {"rims","tyres"}<=set(selection.components):
+                        cfg["wheel_source"]="imported"
     return path, imported, p, src, doc, data, source_profile
 
 

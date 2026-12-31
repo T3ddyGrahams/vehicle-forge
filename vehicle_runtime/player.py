@@ -27,21 +27,33 @@ URL = "https://github.com/letilav0/VISE/releases/download/v0.9.7/" + ASSET
 PIN = "22a939caae53e8982e54e299b98d354dc501dd2632234c28a84c3f2228f204e8"
 SIZE = 16076139
 # The acquisition pin is separate from the path-bound approval for each player.
-FORGE_VERSION = "0.9.10-forge.1"
-FORGE_SOURCE = "e239b233e3d7f0d85e5419199649432b4f04841a"
+FORGE_VERSION = "0.9.10-forge.19"
+FORGE_SOURCE = "e095cdb15b4b722cb01e1b9a16bc6605bcbdaf64"
 FORGE_UPSTREAM = "331c34c436040ece900668ce9da5e3d89cd6210f"
 LAYERED_ASSET = f"Vise-Forge-{FORGE_VERSION}-windows-x64.zip"
 LAYERED_URL = f"https://github.com/zexrox/vise-forge/releases/download/v{FORGE_VERSION}/{LAYERED_ASSET}"
-LAYERED_PIN = "308d34d4ec398ffc3c9f7e6329fa7c4f1ac0998806594c7229296a4258e23680"
-LAYERED_SIZE = 4747669
+LAYERED_PIN = "1aaffabb8506d8ac8dfda07679a91ff20fd149f358d4b8d99f424e8a1cf94d53"
+LAYERED_SIZE = 5005867
 FORGE_0910 = {
-    "plugins/vise-menu.asi": "3de0d73f2ad719492d2231ea414b5fae8f878810403d35077d6e6662f0247ef1",
-    "plugins/vise-vfs.asi": "9184affdf4bd2584243f56e93aaedf4dea9746460cf06468f4c7e8de4d9eaa8a",
+    "plugins/vise-menu.asi": "a7b4e3a13ef0ae66e60c43583a33f573d21ec4133405f2af3a06e8bcb989b637",
+    "plugins/vise-vfs.asi": "242d255a561c0464370ac98ce4cb62472aec5bc4989ed0327c51fb1bacb54c4b",
     "profiles/1.0.2.1.json": "4716aff968e8541f5920d983673c901961a6a1db96353110e928ff70d6bdfa22",
     "profiles/natives.1.0.2.1.json": "2ae5631f14f1c71ba3309ec6371226841128af288c10c6068c3819b2e24e15fd",
-    "vise_core.dll": "7c41d341c95614daae4b85c40b3d7fb64c19e9fa7baa7e34300c80b0018e26ce",
-    "xinput1_4.dll": "df1a2b45d6f24e0ad941d335ce9285f0763f9a6d9220a19fcdab23f2463183c4"
+    "vise_core.dll": "4672ac5f4eb7b75fe6f3160d9f5684c7c0cd93121b3376c3667a95c9a6ff1138",
+    "xinput1_4.dll": "94741491330f40cf3fd035e3d76cec038fa3417f1bc52d656bbc56308391d204"
 }
+# Separate entry point for distributions that provide a normal mods folder.
+# The managed fallback never loads the mod entry point beside its input proxy.
+MOD_ENTRY = "VehicleForge.dll"
+MOD_PIN = "1faa8f17a122e181d7e2ef2c46ba864bb79ea80affdcfe8d528bc2aec21adaec"
+# A packaging declaration for the pinned single-resource adapter.
+# No host names, versions or release lists are part of this capability.
+STREAM_CATALOGUE = True
+# Verified uncompressed payloads for a bundled build. A downloaded
+# distribution measures its own archive once available.
+LAYERED_FOOTPRINT = 12928360
+MOD_FOOTPRINT = 13088104
+MOD_NOTICES = ("licenses/VehicleForge.txt", "licenses/EngineModel.txt")
 FORGE_NOTICES = ("licenses/VISE.txt", "licenses/vicehook.txt", "licenses/Kerosene.txt",
                  "licenses/ViseForge.txt", "licenses/DearImGui.txt", "licenses/NativePreview.txt",
                  "licenses/OpenRage.txt", "licenses/ProggyClean.txt", "licenses/Runtime.txt",
@@ -153,6 +165,17 @@ def _bundle(layered):
 
 def fetch(progress, cancelled, *, layered=False):
     version, asset, url, pin, size, _ = _bundle(layered)
+    if layered and not url:
+        if cancelled():
+            raise InterruptedError("Setup cancelled. Your profile is unchanged.")
+        progress(f"Checking bundled Vise Forge {version}…")
+        local = OFFLINE / asset
+        if local.is_file() and local.stat().st_size == size and exact(local, pin):
+            return local
+        cached = cache_base(layered=True) / asset
+        if exact(cached, pin):
+            return cached
+        raise ValueError("Restore the verified runtime from this Studio build and retry.")
     cache = cache_base(layered=True) if layered else cache_base()
     regular(cache)
     cache.mkdir(parents=True, exist_ok=True)
@@ -198,24 +221,32 @@ def fetch(progress, cancelled, *, layered=False):
     return target
 
 
-def extract(source, stage, *, layered=False):
+def extract(source, stage, *, layered=False, mod=False):
     _, asset, _, pin, _, components = _bundle(layered)
+    if mod and not (layered and MOD_PIN):
+        raise ValueError("This distribution does not include the native mod adapter.")
     if not exact(source, pin):
         raise ValueError("The cached VISE archive failed verification.")
     with zipfile.ZipFile(source) as z:
         check_entries(z, root=asset[:-4])
         notices = FORGE_NOTICES if layered else NOTICES
+        archive_components = components
+        if layered and MOD_PIN:
+            notices = (*notices, *MOD_NOTICES)
+            archive_components = {**components, MOD_ENTRY: MOD_PIN}
         if layered:
             prefix = asset[:-4] + "/"
-            expected = {prefix + name for name in (*components, *notices, "manifest.json")}
+            expected = {prefix + name for name in (*archive_components, *notices, "manifest.json")}
             if set(z.namelist()) != expected:
                 raise ValueError("Unexpected Vise Forge archive contents.")
             manifest = z.getinfo(prefix + "manifest.json")
             if manifest.file_size > 32768 or json.loads(z.read(manifest)) != dict(
                     schema=1, version=FORGE_VERSION, source=FORGE_SOURCE,
-                    upstream=FORGE_UPSTREAM, components=components):
+                    upstream=FORGE_UPSTREAM, components=archive_components):
                 raise ValueError("The Vise Forge manifest is incompatible. Download the matching runtime again.")
-        for key in (*components, *notices):
+        for key in (*archive_components, *notices):
+            if key == MOD_ENTRY and not mod or key == "xinput1_4.dll" and mod:
+                continue
             item = z.getinfo(asset[:-4] + "/" + key)
             if item.file_size > 16 * 1024 * 1024:
                 raise ValueError("Unexpected component size.")
@@ -223,7 +254,7 @@ def extract(source, stage, *, layered=False):
             dest.parent.mkdir(exist_ok=True, parents=True)
             with z.open(item) as src, dest.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
-            if key in components and not exact(dest, components[key]):
+            if key in archive_components and not exact(dest, archive_components[key]):
                 raise ValueError("The VISE file set is incompatible.")
 
 

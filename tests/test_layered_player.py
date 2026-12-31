@@ -34,6 +34,11 @@ class LayeredPlayer(unittest.TestCase):
         self.enterContext(patch.object(stock, "requirements", return_value={"agilityFiles": {}}))
         self.network = self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError))
         self.options = dict(consent=True, progress=lambda _: None, cancelled=lambda: False, original_vfs=True)
+        # These synthetic archives represent the proxy-only generation. An
+        # unrelated change to the bundled player must not add files to them.
+        # NativeModService supplies its own entry and the corresponding pin.
+        self.enterContext(patch.multiple(player, MOD_PIN="", STREAM_CATALOGUE=False,
+                                         MOD_FOOTPRINT=0, LAYERED_FOOTPRINT=0))
         for layered, components in ((False, stock.UPSTREAM_097), (True, stock.FORGE_0910)):
             prefix = "LAYERED_" if layered else ""
             archive = self.offline / getattr(player, prefix + "ASSET")
@@ -74,6 +79,90 @@ class LayeredPlayer(unittest.TestCase):
         self.enterContext(patch.dict(managed.HOSTS, {fingerprint: (kind, 0)}))
         self.enterContext(patch.dict(stock.PINS, {target: (fingerprint, runtime)}))
         return runners.add(exe), exe, fingerprint
+
+    def reviewed_original(self, target):
+        args = self.original(target, "/Install (Example) [A] ä/AppData/Local/larp-more-better")
+        files = stock._runtime(args[1], target)
+        inventory = self.root / (target + ".json")
+        hashes = {name: player.digest(path) for name, path in files.items()}
+        inventory.write_text(json.dumps({stock.PINS[target][1]: hashes}))
+        self.enterContext(patch.object(stock, "INVENTORY", inventory))
+        return args
+
+    def test_published_inventory_matches_existing_trust_pins(self):
+        inventories = load(stock.INVENTORY)
+        self.assertEqual(set(inventories), {h for _, h in stock.PINS.values()})
+        for target, (sha, aggregate) in stock.PINS.items():
+            hashes = inventories[aggregate]
+            self.assertEqual(stock._inventory_hash(hashes), aggregate)
+            self.assertEqual(hashes[stock.adapters.adapter(target).executable], sha)
+
+    def test_original_inventory_ignores_only_unstaged_files_and_never_uses_abi1(self):
+        for target in ("lmb-0.8.1", "vodka-0.9.0"):
+            with self.subTest(target=target):
+                key, exe, sha = self.reviewed_original(target)
+                root = managed.installation(exe)
+                if target.startswith("lmb-"):
+                    (root / "larp-launcher.exe").write_bytes(payload("launcher"))
+                    self.assertFalse((root / "lmb.toml").exists())
+                extra = "presets/Custom.ini" if target.startswith("lmb-") else "shader-replace/custom.dxil"
+                for name in (extra, "shader-replace/foreign.dll"):
+                    (exe.parent / name).write_bytes(payload("unreviewed"))
+                self.assertEqual(runners.add(root), key)
+                self.assertEqual(runners.add(exe.parent), key)
+                with patch.object(managed, "archive", side_effect=AssertionError("legacy package probe")):
+                    info = runners.inspect(key, display=True)
+                    self.assertTrue(info["prepare_original"] and info["support_available"])
+                    self.assertEqual((info["abi"], info["dependency_status"]), (0, "available"))
+                    self.assertEqual(info["runtime_missing"], [])
+                    self.assertNotIn("adapter", info["error"])
+                    with self.assertRaisesRegex(ValueError, "Check and prepare"):
+                        runners.require(key)
+                    managed.prepare(key, exe, sha, **self.options, layered=True)
+                host = runners.executable(key)
+                self.assertEqual(runners.add(root), key)
+                self.assertEqual(player.digest(host), sha)
+                self.assertEqual(runners.inspect(key)["pairing_status"], "verified")
+                for name in (extra, "shader-replace/foreign.dll"):
+                    self.assertFalse((host.parent / name).exists())
+                    self.assertEqual((exe.parent / name).read_bytes(), payload("unreviewed"))
+                (host.parent / extra).write_bytes(b"unexpected private file")
+                with self.assertRaisesRegex(ValueError, "runtime files changed"):
+                    runners.inspect(key)
+
+    def test_incomplete_appdata_bin_fails_closed_before_setup_and_allows_repair(self):
+        key, exe, sha = self.reviewed_original("lmb-0.8.1")
+        sdl = exe.with_name("SDL3.dll")
+        original = sdl.read_bytes()
+        for changed in (None, payload("different")):
+            if changed is None:
+                sdl.unlink()
+            else:
+                sdl.write_bytes(changed)
+            row = runners.inspect(key, display=True)
+            self.assertEqual(row["error"], row["installation_issue"])
+            self.assertEqual(runners.target_error(row["profile_id"], row), row["error"])
+            self.assertFalse(row["support_available"] or row["prepare_original"] or row["source_build"])
+            self.assertEqual(row["dependency_status"], "missing")
+            with self.assertRaisesRegex(ValueError, "SDL3.dll"):
+                runners.require(key)
+            with self.assertRaisesRegex(ValueError, "SDL3.dll"):
+                managed.prepare(key, exe, sha, **self.options, layered=True)
+            self.assertFalse(managed.folder_for(key).exists())
+        sdl.write_bytes(original)
+        self.assertTrue(runners.inspect(key)["prepare_original"])
+        managed.prepare(key, exe, sha, **self.options, layered=True)
+        self.assertTrue(runners.supports_startup(runners.inspect(key)))
+
+    def test_corrupt_inventory_cannot_add_path_or_change_expected_hash(self):
+        key, exe, sha = self.reviewed_original("lmb-0.8.1")
+        db = load(stock.INVENTORY)
+        for hashes in db.values():
+            hashes["../unexpected.dll"] = "0"*64
+        stock.INVENTORY.write_text(json.dumps(db))
+        self.assertFalse(stock.available(exe, "lmb-0.8.1", sha))
+        with self.assertRaisesRegex(ValueError, "inventory failed"):
+            managed.prepare(key, exe, sha, **self.options, layered=True)
 
     def test_isolated_original_profiles_and_no_cross_approval(self):
         for target in ("vodka-0.9.0", "lmb-0.8.1"):

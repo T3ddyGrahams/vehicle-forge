@@ -47,6 +47,50 @@ def fixture(name="Headlight", shared=False, mirror=False, regions=None, led=Fals
     return detect(doc,body.tobytes()+points.tobytes(),dict(orientation=[0,0,0,1]),regions=regions)
 
 
+class ImportedMarkerClearance(unittest.TestCase):
+    def free(self, *, name="Rear lamp", side=(), gta=False, shift=0.):
+        from unittest.mock import patch
+        from vehicle_lighting import free_side_markers
+        body = np.array([[-1,0,-2],[1,1,2],[0,.5,0]],"<f4")
+        # A third island may be a genuine side repeater on the same atlas.
+        base = np.array([[-.84,.5,2],[-.7,.45,1.98],[-.8,.55,2]])
+        data = np.concatenate([base,base*[-1,1,1]]+[base*sign+[0,0,-.8] for sign in side]).astype("<f4")
+        doc = dict(nodes=[{"mesh":0},{"mesh":1}],scenes=[dict(nodes=[0,1])],
+                   materials=[dict(name=name,emissiveFactor=[1,0,0])],
+                   meshes=[dict(primitives=[dict(attributes=dict(POSITION=0))]),
+                           dict(primitives=[dict(attributes=dict(POSITION=1),material=0)])],
+                   accessors=[dict(count=len(v),type="VEC3",componentType=5126,bufferView=i)
+                              for i,v in enumerate((body,data))],
+                   bufferViews=[dict(buffer=0,byteLength=body.nbytes),
+                                dict(buffer=0,byteOffset=body.nbytes,byteLength=data.nbytes)])
+        if gta:
+            doc.update(asset=dict(generator="Vehicle Forge"),extras=dict(sourceModel="sample"))
+            doc["meshes"][1]["primitives"][0]["extras"] = dict(gta5LightChannel=3)
+        bounds,guard = [],dict(boxes=[])
+        detect(doc,body.tobytes()+data.tobytes(),dict(orientation=[0,0,0,1]),
+               vehicle_bounds=bounds,side_guard=guard)
+        bones = [dict(name="marker_"+n,index=i) for i,n in enumerate(("ls","rs","ls1","rs1"))]
+        place = np.diag([2.,2.,2.,1.])
+        place[2,3] = shift
+        world = np.repeat(np.eye(4)[None],4,axis=0)
+        world[:,3,:3] = [[-1.6,-2.4-shift,1.],[1.6,-2.4-shift,1.],
+                          [-1.6,2.,1.],[1.6,-2.4-shift,1.9]]
+        with patch("physics_pose.frames",return_value=world):
+            return free_side_markers(None,bones,place,dict(sideGuard=guard,bounds=bounds))
+
+    def test_disconnected_side_emitters_and_scaled_placement(self):
+        for gta in (False,True):
+            for shift in (-.6,.9):
+                sign = [1,1,1]
+                self.assertEqual(self.free(gta=gta,shift=shift),{"marker_ls","marker_rs"})
+                self.assertEqual(self.free(gta=gta,shift=shift,side=(sign,)),{"marker_rs"})
+                self.assertEqual(self.free(gta=gta,shift=shift,side=(sign,[-1,1,1])),set())
+
+    def test_authored_markers_and_excluded_emitters_are_retained(self):
+        for label in ("SideMarker","clearance light","interior"):
+            self.assertEqual(self.free(name=label),set())
+
+
 class LightingTests(unittest.TestCase):
     def test_projected_centroid_mirrored_instances(self):
         lamps=fixture(mirror=True,fit=True)
@@ -83,6 +127,16 @@ class LightingTests(unittest.TestCase):
     def test_asymmetric(self):
         lamps=fixture("Indicator")
         self.assertEqual([joint_name(l) for l in lamps.values()],["indicator_lf"])
+
+    def test_decoration_terms_require_a_word_or_compound_boundary(self):
+        for name in ("analogous", "untrimmed", "homologous", "ultramarine"):
+            with self.subTest(name=name):
+                lamps=fixture(name+"_headlight")
+                self.assertEqual([x["role"] for x in lamps.values()], ["low"])
+        for name in ("lightbar", "lampTrim", "brakelight_logo", "Badge_Light",
+                     "interiorLED", "headlightreflector", "tail_lamp_Trim2", "licenseplate_light"):
+            with self.subTest(name=name):
+                self.assertFalse(fixture(name))
 
     def test_decorative(self):
         for name in ("Ambient light","Reflector","Neon trim","Brake disc"):

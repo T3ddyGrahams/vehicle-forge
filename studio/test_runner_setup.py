@@ -47,6 +47,62 @@ class RunnerSetupTests(unittest.TestCase):
         self.addCleanup(d.deleteLater)
         return d
 
+    def test_direct_setup_can_choose_game_before_a_runner_profile_exists(self):
+        dialog = self.dialog()
+        with setup.QSignalBlocker(dialog.combo):
+            dialog.combo.setCurrentIndex(-1)
+        self.assertFalse(dialog.key)
+        with patch.object(setup, "resources", return_value=("", "Select the original game folder.")):
+            dialog._native_pending = (self.root, "0" * 64, "1.2.3", 621, False, 12000)
+            dialog.goto(setup.DATA)
+            self.assertEqual(dialog.page, setup.DATA)
+            self.assertTrue(dialog.layered)
+            self.assertTrue(dialog.next.isEnabled())
+            self.assertTrue(dialog.permission_controls.isHidden())
+            with patch.object(dialog, "choose_original") as choose:
+                dialog.next.click()
+                choose.assert_called_once()
+            dialog.previous()
+            self.assertIsNone(dialog._native_pending)
+            self.assertEqual(dialog.page, setup.SELECT)
+
+    def test_darner_selection_preserves_the_native_mode_and_game_hint(self):
+        key = self.install("2026.12.26.01", name="Darner", profile_id="darner-2026.12.26.01",
+                           abi=0, original_vfs=True, layered_vfs=True, compatibility="Compatible")
+        row = self.rows[key]
+        title = Path(row["path"]).with_name("game_scarlett_master.exe")
+        title.touch()
+        self.assertEqual(setup.game_location(row), title.parent)
+        dialog = self.dialog()
+        dialog.select(key)
+        self.assertTrue(dialog.alternate.isHidden())
+        self.assertTrue(dialog.layered)
+        self.assertIn("Darner", dialog.combo.currentText())
+        self.assertIn("Compatible", dialog.details.text())
+
+    def test_failed_rescan_cannot_activate_an_unavailable_installation(self):
+        key = self.install()
+        dialog = self.dialog()
+        dialog.select(key)
+        dialog.rows.pop(key)
+        dialog.render()
+        self.assertFalse(dialog.active.isEnabled())
+        dialog.set_busy("Scanning")
+        dialog.set_busy("")
+        self.assertFalse(dialog.active.isEnabled())
+
+    def test_new_release_requires_review_before_preparing(self):
+        from vehicle_runtime.runner_identity import Evidence
+        key = self.install("10.2.0", name="Darner", profile_id=None, abi=0, recognized=False,
+                           identity=Evidence("darner"), reviewable=True, compatibility="Untrusted")
+        dialog = self.dialog()
+        dialog.select(key)
+        self.assertEqual(dialog.next.text(), "Verify installation")
+        with patch.object(dialog, "prepare_player") as prepare, patch.object(dialog, "verify_release") as verify:
+            dialog.advance()
+            verify.assert_called_once_with(self.rows[key])
+            prepare.assert_not_called()
+
     def test_offline_resources_do_not_need_runner_setup(self):
         with patch("vehicle_runtime.platform_support.IS_WINDOWS", False), \
                 patch("tools.setup_sources.encoder_ready", return_value=True), \
@@ -105,6 +161,77 @@ class RunnerSetupTests(unittest.TestCase):
         dialog.select(key)
         self.assertIn("reuse", dialog.hint.text())
         self.assertFalse(dialog.ready)
+
+    def test_missing_original_file_can_retry_without_offline_or_legacy_loop(self):
+        target = "lmb-0.8.1"
+        key = self.install(profile_id=target, stock_target=target, support_available=False,
+                           abi=0, pairing_status="not-authorized", dependency_status="missing",
+                           installation_issue="Missing runner file: SDL3.dll. Restore the matching original files.",
+                           game="unconfigured")
+        dialog = self.dialog()
+        dialog.select(key)
+        self.assertEqual(dialog.next.text(), "Retry setup")
+        self.assertIn("SDL3.dll", dialog.warning.text())
+        self.assertNotIn("player package", dialog.details.text())
+        self.assertNotIn("adapter", dialog.details.text())
+        with patch.object(dialog, "prepare_player") as prepare, patch.object(dialog, "browse_folder") as browse:
+            dialog.advance()
+            prepare.assert_not_called()
+            self.rows[key] = dict(self.rows[key], support_available=True, prepare_original=True,
+                                  dependency_status="available", installation_issue=None)
+            dialog.advance()
+            prepare.assert_called_once_with(self.rows[key])
+            browse.assert_not_called()
+
+    def test_compile_install_stops_once_after_unsuccessful_setup(self):
+        from unittest.mock import Mock
+        from build_console import BuildConsole
+        window = Mock(proc=None, runner_key=self.install())
+        window.runner_dialog.return_value = True
+        with patch.object(runners, "require", side_effect=ValueError("Missing runner file: SDL3.dll")):
+            BuildConsole.start_job(window, "install")
+        window.runner_dialog.assert_called_once_with()
+        self.assertEqual(window.activity.report.call_args.args[0], "Missing runner file: SDL3.dll")
+        self.assertEqual(window.activity.report.call_args.kwargs["action"], "Retry setup")
+        window.console.setCurrentIndex.assert_not_called()
+
+    def test_nested_runner_uses_only_the_matching_launcher_reference(self):
+        game = self.root / "Game (test) [A] ä"
+        game.mkdir()
+        root = self.root / "Launcher"
+        (root / "bin").mkdir(parents=True)
+        runner = root / "bin" / "vodka.exe"
+        runner.touch()
+        settings = root / "launcher-config.json"
+        row = dict(profile_id="vodka-0.9.0", path=str(runner))
+        with patch("vehicle_runtime.launcher_link.stock_path", return_value=None):
+            save(settings, dict(paths=dict(larpExe=str(runner), gameDir=str(game))))
+            self.assertEqual(setup.game_location(row), game)
+            save(settings, dict(paths=dict(larpExe=str(settings), gameDir=str(game))))
+            self.assertIsNone(setup.game_location(row))
+            for folder in (root, root / "bin"):
+                exe = folder / "larp.exe"
+                exe.touch()
+                row = dict(profile_id="lmb-0.8.1", path=str(exe))
+                (root / "game-dir.txt").write_text(str(game), encoding="utf-8")
+                self.assertEqual(setup.game_location(row), game)
+
+    def test_incomplete_lmb_toml_keeps_legacy_title_hint_and_prior_selection(self):
+        root = self.root / "LMB"
+        (root / "bin").mkdir(parents=True)
+        stock = root / "bin/larp.exe"
+        stock.touch()
+        game = self.root / "original game"
+        game.mkdir()
+        title = game / "game.exe"
+        title.touch()
+        row = dict(profile_id="lmb-0.8.1", path=str(stock))
+        with patch("vehicle_runtime.launcher_link.stock_path", return_value=stock):
+            (root / "lmb.toml").write_text("[meta]\nconsole = 'series-x'\n")
+            self.assertIsNone(setup.game_location(row))
+            (root / "game-dir.txt").write_text(str(title), encoding="utf-8-sig")
+            self.assertEqual(setup.game_location(row), game)
+            self.assertEqual(setup.game_location(row, str(self.root)), self.root)
 
     def test_source_zip_shows_offline_action_for_original_without_startup_support(self):
         key = self.install("0.9.0", stock_target="vodka-0.9.0", support_available=False,
@@ -307,7 +434,7 @@ class RunnerSetupTests(unittest.TestCase):
             self.rows[key]["error"]=""
         with patch.object(game_environment,"plan",return_value=(self.root/"game.exe",self.root/"copy",0)), \
                 patch.object(game_environment,"prepare",side_effect=bind) as prep, \
-                patch.object(QMessageBox,"question",return_value=QMessageBox.Yes):
+                patch.object(QMessageBox,"exec",return_value=QMessageBox.Yes):
             d.next.click()
             for _ in range(100):
                 if d.worker is None:break
@@ -479,3 +606,134 @@ class RunnerSetupTests(unittest.TestCase):
             self.assertEqual(setup.game_location(row),self.root)
             save(settings,dict(paths=dict(larpExe=str(settings),gameDir=str(self.root))))
             self.assertIsNone(setup.game_location(row))
+
+    def test_multiple_executables_require_a_choice_before_registering_one(self):
+        first = self.root / "First.exe"
+        second = self.root / "bin" / "Second.exe"
+        dialog = self.dialog()
+        dialog.end_scan = lambda: (type("Result", (), dict(error="", result=([first], [second], [])))(), False)
+        with patch.object(setup.QInputDialog, "getItem", return_value=("", False)) as ask, \
+                patch.object(dialog, "scan_folder") as scan, patch.object(runners, "add") as add:
+            dialog.folder_scanned(str(self.root))
+            self.assertEqual(ask.call_args.args[3], [str(first), str(second)])
+            scan.assert_not_called()
+            add.assert_not_called()
+            ask.return_value = (str(second), True)
+            dialog.folder_scanned(str(self.root))
+            scan.assert_called_once_with(str(second))
+            add.assert_not_called()
+
+    def test_direct_executable_selection_uses_the_same_scan(self):
+        dialog = self.dialog()
+        dialog.resize(640, 480)
+        dialog.show()
+        self.app.processEvents()
+        self.assertTrue(dialog.choose_exe.isVisible())
+        self.assertTrue(dialog.choose_exe.accessibleName())
+        exe = str(self.root / "Unlisted engine.exe")
+        with patch.object(setup.QFileDialog, "getOpenFileName", return_value=(exe, "")), \
+                patch.object(dialog, "scan_folder") as scan:
+            dialog.choose_exe.click()
+            scan.assert_called_once_with(exe)
+
+    def test_cancel_does_not_authorize_mod_or_fall_back_to_a_player(self):
+        from runner_status import origin_status
+        from vehicle_runtime import mod_service
+        key = self.install("0.9.0", origin_unverified=True, pairing_status="not-authorized",
+                           native_approved=False, native_bound=False, abi=0,
+                           prepare_original=True, support_available=True)
+        row = self.rows[key]
+        row["native_offer"] = dict(path=row["path"], hostSha256="a"*64, runtime="b"*64,
+                                   archiveSha256="c"*64, components={}, mods=str(self.root/"mods"))
+        dialog = self.dialog()
+        dialog.select(key)
+        with patch.object(setup.RunnerInstall, "exec", return_value=setup.QDialog.Rejected) as ask, \
+                patch.object(mod_service, "setup") as setup_mod, patch.object(dialog, "prepare_player") as separate:
+            dialog.begin_setup()
+            ask.assert_called_once()
+            setup_mod.assert_not_called()
+            separate.assert_not_called()
+            self.assertIsNone(dialog.worker)
+            self.assertIn("local trust required", origin_status(row))
+            bound = dict(row, pairing_status="verified", native_mod=True, native_approved=True)
+            self.assertIn("Trusted locally", origin_status(bound))
+            self.assertNotIn("Official", origin_status(bound))
+            self.assertEqual(origin_status(dict(bound, origin_unverified=False, origin_source="official release")),
+                             "Official release matched")
+
+    def test_new_folder_requires_one_local_confirmation_without_zip_or_manual_hash(self):
+        from vehicle_runtime import runner_identity, runner_release, managed_player
+        key = self.install("10.2.0", name="VODKA", profile_id="vodka-0.9.0", abi=0,
+                           prepare_original=True, stock_target="vodka-0.9.0", support_available=True,
+                           origin_unverified=True, compatibility="Experimental", pairing_status="not-authorized")
+        path = Path(self.rows[key]["path"])
+        dialog = setup.RunnerSetup(self.host, self.root, automatic=True)
+        self.addCleanup(dialog.deleteLater)
+        dialog.resize(640, 480)
+        dialog.show()
+        def finished():
+            dialog.end_scan()
+        approvals = []
+        def consent(box):
+            approvals.append((box.title.text(), box.warning.text(), box.cancel.isDefault(),
+                              box.install.text()))
+            return setup.QDialog.Accepted
+        with patch.object(setup, "folder_candidates", return_value=([],[path],[])), \
+                patch.object(runner_identity, "identify", return_value=runner_identity.Evidence("vodka")), \
+                patch.object(runner_release, "inspect_selected", return_value=("vodka-0.9.0","1"*64)) as inspect, \
+                patch.object(runners, "add", return_value=key), \
+                patch.object(managed_player, "prepare") as prepare, \
+                patch.object(setup.RunnerInstall, "exec", consent), \
+                patch.object(setup.QFileDialog, "getOpenFileName", side_effect=AssertionError("unexpected ZIP")), \
+                patch.object(setup.QInputDialog, "getText", side_effect=AssertionError("unexpected hash")), \
+                patch.object(dialog, "player_finished", side_effect=finished):
+            dialog.scan_folder(str(path.parent))
+            for _ in range(250):
+                QTest.qWait(10)
+                if dialog.worker is None:
+                    break
+            self.assertIsNone(dialog.worker)
+            inspect.assert_called_once()
+            self.assertEqual(len(approvals), 1)
+            prompt, warning, safe_default, action = approvals[0]
+            self.assertTrue(safe_default)
+            self.assertIn("VODKA", prompt)
+            self.assertIn("trust its source", warning)
+            self.assertEqual(action, "Trust && Install")
+            prepare.assert_called_once()
+            self.assertTrue(prepare.call_args.kwargs["layered"])
+            self.assertIn("origin unverified", dialog.warning.text())
+            self.assertIn("unconfirmed", dialog.warning.text())
+            from runner_status import format_status
+            self.assertIn("origin unverified", format_status(self.rows[key]))
+
+    def test_setup_refresh_only_rechecks_the_current_program_but_rescan_checks_all(self):
+        other = self.install("0.8.1")
+        key = self.install("0.9.0")
+        dialog = self.dialog()
+        dialog.select(key)
+        with patch.object(runners, "inspect", wraps=runners.inspect) as inspect:
+            dialog.select(key, current_only=True)
+            self.assertIn(key, [c.args[0] for c in inspect.call_args_list])
+            self.assertNotIn(other, [c.args[0] for c in inspect.call_args_list])
+            self.assertIn(other, dialog.rows)
+            inspect.reset_mock()
+            dialog.rescan()
+            self.assertIn(other, [c.args[0] for c in inspect.call_args_list])
+
+    def test_bad_release_digest_does_not_prepare_or_ask_for_a_bypass(self):
+        from vehicle_runtime import runner_identity, runner_release
+        key = self.install("10.2.0", profile_id=None, identity=runner_identity.Evidence("vodka"),
+                           recognized=False, abi=0, reviewable=True, compatibility="Untrusted")
+        dialog = self.dialog()
+        dialog.select(key)
+        with patch.object(runner_release, "verify", side_effect=ValueError("Invalid publisher SHA-256")), \
+                patch.object(dialog, "prepare_player") as prepare, patch.object(setup.QMessageBox, "exec") as question:
+            dialog.advance()
+            for _ in range(250):
+                QTest.qWait(10)
+                if dialog.worker is None:
+                    break
+            self.assertIn("Invalid publisher SHA-256", dialog.warning.text())
+            prepare.assert_not_called()
+            question.assert_not_called()

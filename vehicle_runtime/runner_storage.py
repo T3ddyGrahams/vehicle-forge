@@ -17,27 +17,72 @@ def identity(executable):
     spec = runners.PROFILES.get(name)
     if spec:
         return spec.profile_id
+    from .runner_adapters import match
+    reviewed = match(executable, checksum)
+    if reviewed:
+        return reviewed
     local = runners.approval(executable, checksum)
     return local["runner"] if local else None
+
+
+def game_folder(value):
+    """Normalize a launcher hint, never a relative path against Studio's working directory."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, (str, Path)):
+        path = Path(value)
+        if path.is_absolute() and ".." not in path.parts:
+            if path.suffix.lower() == ".exe" and path.is_file():
+                path = path.parent
+            if path.is_dir():
+                return path.resolve(strict=True)
+    raise ValueError("Reconnect the original game drive and select Original game files in Runner setup.")
+
+
+def lmb_profile(stock):
+    """Current and portable LMB formats. The launcher can save settings before choosing a title."""
+    import tomllib
+    from .managed_player import installation
+    path = installation(stock) / "lmb.toml"
+    config = {}
+    if os.path.lexists(path):
+        ordinary_path(path)
+        message = "Open LARP More Better, save its launcher settings again and retry Play."
+        if not path.is_file() or path.stat().st_size > 4 * 1024**2:
+            raise ValueError(message)
+        try:
+            config = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+        except ValueError as exc:
+            raise ValueError(message) from exc
+        if any(not isinstance(config.get(k, {}), dict) for k in ("meta", "graphics", "overrides")):
+            raise ValueError(message)
+    declared = game_folder(config.get("meta", {}).get("game_dir"))
+    hint = path.with_name("game-dir.txt")
+    if declared is None and os.path.lexists(hint):
+        ordinary_path(hint)
+        if not hint.is_file() or hint.stat().st_size > 8192:
+            raise ValueError("Select the original game in the LMB launcher and retry Play.")
+        declared = game_folder(hint.read_text(encoding="utf-8-sig").strip())
+    return path, config, declared
 
 
 def lmb_storage(stock, original_game, *, private=False):
     if not platform_support.IS_WINDOWS:
         return None
     import re
-    import tomllib
-    root = stock.parent.parent
-    path = root / "lmb.toml"
+    path, config, declared = lmb_profile(stock)
+    root = path.parent
     if not path.is_file():
         return None
-    ordinary_path(path)
-    config = tomllib.loads(path.read_text(encoding="utf-8-sig"))
-    meta = config["meta"]
-    game = Path(meta["game_dir"])
-    if game.is_file() and game.suffix.lower() == ".exe":
-        game = game.parent
-    if not game.is_absolute() or game.resolve(strict=True) != original_game.resolve(strict=True):
-        raise ValueError("Check the LARP More Better game directory before launching.")
+    # runners.require validated the original archive, title, private view and
+    # invocation. The launcher's optional hint cannot replace that binding.
+    game = game_folder(original_game)
+    if game is None or (declared is not None and declared != game):
+        raise ValueError("Select the same original game in LARP More Better and Runner setup before Play.")
+    if declared is None and not private:
+        # Legacy shared installs must not publish into an unbound launcher.
+        return None
+    meta = config.get("meta", {})
     overrides = config.get("overrides", {})
     data = Path(overrides.get("LARP_DATA_DIR") or root / "data")
     cache = meta.get("cache_dir") or overrides.get("LARP_CACHE_DIR")
@@ -87,8 +132,9 @@ def launcher_storage(executable, original_game, *, fresh=False):
         ordinary_path(launcher)
         if not target or target != identity(launcher):
             return None
-        original_game = original_game.resolve(strict=True)
-        if Path(paths["gameDir"]).resolve(strict=True) != original_game:
+        original_game = game_folder(original_game)
+        declared = game_folder(paths.get("gameDir"))
+        if original_game is None or (declared != original_game and not (fresh and declared is None)):
             return None
         cache = Path(paths["cacheDir"])
         data = Path(paths["dataDir"])
@@ -276,7 +322,15 @@ def private_storage(executable, source, game, env, idle, external, play_options)
         if path.resolve().is_relative_to(root) or root.is_relative_to(path.resolve()):
             raise ValueError("Move the Forge session outside the original runner installation.")
     idle({"process": source.name})
-    lmb = source.name.lower().startswith("larp")
+    from . import runner_adapters as adapters
+    target = identity(source)
+    if adapters.is_darner(target) or (not target and source.name.lower() == "darner.exe"):
+        return  # The private native child uses Darner folders, never launcher overrides.
+    if adapters.portable(target) or adapters.direct_title(target):
+        # Never apply another product's launcher settings to an unfamiliar fork.
+        # runtime_paths maps the validated private data/cache paths at launch.
+        return
+    lmb = target.startswith("lmb-") if target else source.name.lower().startswith("larp")
     if lmb:
         lmb_input_library(source, env)
         storage = lmb_storage(source, game, private=True)
@@ -293,7 +347,7 @@ def private_storage(executable, source, game, env, idle, external, play_options)
             isolated = private.parent / "lmb.toml"
             sync_settings(Path(config["lmbConfig"]), isolated)
             overrides = tomllib.loads(isolated.read_text(encoding="utf-8-sig")).get("overrides", {})
-            reserved = {"LARP_CONFIG", "LARP_DATA_DIR", "LARP_CACHE_DIR", "LARP_MODS_DIR",
+            reserved = {"LARP_CONFIG", "LARP_GAME_DIR", "LARP_DATA_DIR", "LARP_CACHE_DIR", "LARP_MODS_DIR",
                         "LARP_NO_MODS", "LARP_TTAS_SPINFIX", "LARP_RECOMP_SYNC",
                         "LARP_TUPDATE_JOB_TRACE", "LARP_SDL_PATH", "LARP_SHADER_REPLACE",
                         "LARP_PIPELINE_CACHE_DIR", "LOCALAPPDATA", "APPDATA", "PATH"}
@@ -338,7 +392,7 @@ def reuse(executable, original_game, env, idle, provider, *, external=False, pla
         storage = launcher_storage(executable, original_game)
     if storage is None:
         if marker.exists():
-            raise ValueError("The matching VODKA launcher data is unavailable. Reconnect its storage or restore the matching executable and game paths in the launcher before starting Studio's game.")
+            raise ValueError("The matching launcher data is unavailable. Reconnect its storage or restore the matching executable and game paths in the launcher before starting Studio's game.")
         return provider
     launcher, cache, data, config = storage
     idle({"process": launcher.name})

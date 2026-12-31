@@ -3,27 +3,38 @@ import json, os, time, sys
 from pathlib import Path
 from PySide6.QtWidgets import *
 from PySide6.QtGui import QAction,QColor,QIcon,QPixmap,QPainter,QFont,QKeySequence,QShortcut
-from PySide6.QtCore import Qt,QSize,QTimer,QSettings,QSignalBlocker
+from PySide6.QtCore import QPoint,Qt,QSize,QTimer,QSettings,QSignalBlocker
 from project import HOME, workspace_paths, package_storage, load, save, model_hash, read_geometry_source
 from vehicle_runtime import library, platform_support, runners
 from vehicle_runtime.platform_support import open_path
 from runner_status import format_status, unavailable_status
 
-PAGES=["Overview","Geometry","Materials","Components","Seats & Occupants",
-       "Wheels & suspension","Skeleton","Handling & Physics","LODs","Build & Install","Installed vehicles","Lighting"]
-GLYPHS=[0xe80f,0xf158,0xe790,0xe74c,0xe77b,0xe804,0xe8a9,0xe9d9,0xe81e,0xe90f,0xe7b8,0xe706]
+from project_sections import BY_PAGE, Page, PARENT, ROW, SECTIONS
+from project_rail import CompactRail, InspectorTabs, SceneTree, rail, picker
+from editor_widgets import Caption, InfoRows, TaskHint, tool, divider
+from editor_help import show_help, tip
 
-from design import THEME, icon, disclosure, ICON, S, M, L, XL
+from design import COLORS, THEME, icon, disclosure, ICON, S, M, L, XL
+
+GLYPHS = tuple(section.glyph for section in SECTIONS)
+
+
+class WorkspacePages(QStackedWidget):
+    """The hidden library must not reserve space on a compact editing screen."""
+
+    def minimumSizeHint(self):
+        current = self.currentWidget()
+        return current.minimumSizeHint() if current else super().minimumSizeHint()
 
 
 def installed_item(package, state):
     identity = package["identity"]
     name = library.display_name(identity)
-    item = QListWidgetItem(f"{name}   ·   v{identity['version']}\n{state}")
+    item = QListWidgetItem(f"{name}    v{identity['version']}\n{state.split(' / ')[-1]}")
     # Package ownership must never depend on localized text or the displayed name.
     item.setData(Qt.UserRole, package["modelId"])
     item.setData(Qt.UserRole + 1, name)
-    item.setToolTip(package["modelId"])
+    item.setToolTip(package["modelId"]+"\n"+state.replace(" / ","\n"))
     return item
 
 
@@ -84,9 +95,11 @@ def workspace_choice(parent, target, existing):
         option("open", "Open existing workspace",
                "Reuse the files here without copying. Studio backs up any path metadata it updates.")
     else:
-        option("move", "Copy existing data",
-               "Copy and verify projects, builds and resources before switching. Originals stay in place.")
-        option("create", "Use without copying",
+        option("move", "Move existing workspace…",
+               "Verify and activate the new copy, then review what can be removed. Removal requires confirmation.")
+        option("copy", "Copy and keep originals",
+               "Verify the copy and switch to it. Leave all previous files in place.")
+        option("create", "Use an empty workspace",
                "Start empty here. Your current workspace stays available.")
     cancel = button(layout, "Cancel", dialog.reject)
     cancel.setDefault(True)
@@ -100,8 +113,21 @@ class Workspace:
         self.prefs=(QSettings(str(HOME/"verify.ini"), QSettings.IniFormat)
                     if getattr(self,"_test_settings",False) else QSettings("VehicleForge","VehicleForge"))
         self.setWindowIcon(QIcon(str(Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))/"assets/branding/app.ico")))
-        self.stack=QStackedWidget()
-        self.setCentralWidget(self.stack)
+        col.setContentsMargins(0,0,0,0)
+        self.stack=WorkspacePages()
+        self.stack.currentChanged.connect(lambda _: self.stack.updateGeometry())
+        container=QWidget()
+        outer=QVBoxLayout(container)
+        outer.setContentsMargins(0,0,0,0)
+        outer.setSpacing(0)
+        # Extremely small work areas can still reach every control, including
+        # the optional console and the library, without resizing off-screen.
+        scroll=QScrollArea()
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.stack)
+        outer.addWidget(scroll,1)
+        self.setCentralWidget(container)
         self.stack.addWidget(root)
         self.welcome=QWidget()
         self.stack.addWidget(self.welcome)
@@ -110,6 +136,22 @@ class Workspace:
         self.setAcceptDrops(True)
         self.stack.currentChanged.connect(lambda index:self.tools.setVisible(index==0))
         self.menus={s:self.menuBar().addMenu(s) for s in ("File","Edit","View","Vehicle","Tools","Build","Help")}
+        self.masthead=brand=QWidget(self.menuBar())
+        brand.setObjectName("masthead")
+        row=QHBoxLayout(brand)
+        row.setContentsMargins(6,0,16,0)
+        self.brand_label=brand_button=QToolButton()
+        brand_button.setIcon(self.windowIcon())
+        brand_button.setIconSize(QSize(26,26))
+        brand_button.setMenu(self.forge_menu)
+        brand_button.setText("Vehicle Forge Studio")
+        brand_button.setObjectName("brandMenu")
+        brand_button.setAccessibleName("Vehicle Forge Studio setup and support")
+        brand_button.setToolTip("Setup, support and game resources")
+        brand_button.setPopupMode(QToolButton.InstantPopup)
+        brand_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        row.addWidget(brand_button)
+        self.menuBar().setCornerWidget(brand,Qt.TopLeftCorner)
         self.tools=self.addToolBar("Vehicle tools")
         self.tools.setMovable(False)
         self.tools.setIconSize(QSize(ICON,ICON))
@@ -124,137 +166,185 @@ class Workspace:
             if code:
                 self.tools.addAction(a)
                 w=self.tools.widgetForAction(a)
+                w.setAccessibleName(name)
                 if short:a.setIconText(short)
                 else:w.setToolButtonStyle(Qt.ToolButtonIconOnly)
             if project:self.requires.append(a)
             return a
-        cmd("File","Welcome",self.home,0xe80f,project=False)
+        cmd("File","Welcome",self.home,"home",project=False)
         cmd("File","Installed vehicles",lambda:(self.home(),self.landing.show_installed()),project=False)
-        cmd("File","New vehicle",self.wizard,0xe710,"Ctrl+N",False)
-        cmd("File","Open project",self.open_file,0xe8e5,"Ctrl+O",False)
-        cmd("File","Save project",self.save_file,0xe74e,"Ctrl+S")
+        cmd("File","New vehicle",self.wizard,None,"Ctrl+N",False)
         from import_dialog import auto_import, diagnostics
-        cmd("File","Import vehicle",lambda:auto_import(self),0xe8b5,"Ctrl+Shift+I",False,"Import vehicle")
-        cmd("File","Import GLB / glTF",self.import_file,None,"Ctrl+I",False)
+        add_vehicle=cmd("File","Import vehicle",lambda:auto_import(self),"import","Ctrl+Shift+I",False,"Import")
+        imp=self.tools.widgetForAction(add_vehicle)
+        fmt=QMenu(imp)
+        fmt.addAction(cmd("File","Import GLB / glTF",self.import_file,None,"Ctrl+I",False))
         from gta5_import import import_vehicle
-        cmd("File","Import GTA V Vehicle",lambda:import_vehicle(self),project=False)
+        fmt.addAction(cmd("File","Import GTA V Vehicle",lambda:import_vehicle(self),project=False))
+        imp.setPopupMode(QToolButton.MenuButtonPopup)
+        imp.setMenu(fmt)
+        cmd("File","Open project",self.open_file,"open","Ctrl+O",False)
+        cmd("File","Save project",self.save_file,"save","Ctrl+S",short="Save")
+        cmd("File","Refresh GTA V textures as a copy",lambda:import_vehicle(self,refresh=True))
         cmd("Vehicle","Import diagnostics",lambda:diagnostics(self),None,"Ctrl+Shift+D",True)
         cmd("File","Duplicate project",lambda:self.save_file(True))
         cmd("File","Export source package",self.export_file)
         self.tools.addSeparator()
-        cmd("Edit","Undo anchor edit",lambda:self.view.history(False),0xe7a7)
-        cmd("Edit","Redo anchor edit",lambda:self.view.history(True),0xe7a6)
-        cmd("Edit","Preferences",self.settings_dialog,project=False)
+        self.undo_action=cmd("Edit","Undo edit",lambda:self.edit_history(False),"undo")
+        self.redo_action=cmd("Edit","Redo edit",lambda:self.edit_history(True),"redo")
+        self.undo_action.setShortcut(QKeySequence.Undo)
+        self.redo_action.setShortcuts([QKeySequence("Ctrl+Y"),QKeySequence("Ctrl+Shift+Z")])
+        self.name=Caption("New vehicle","head",True)
+        self.name.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Preferred)
+        self.name.setMinimumWidth(0)
+        self.tools.addWidget(self.name)
+        cmd("Edit","Preferences",self.settings_dialog,"settings","Ctrl+,",False)
         self.tools.addSeparator()
         cmd("Vehicle","Auto Configure Vehicle",self.auto_dialog,None)
-        cmd("Vehicle","Lighting...",lambda:self.navigate(11))
-        cmd("Vehicle","Inspect handling",lambda:self.navigate(7))
+        cmd("Vehicle","Lighting...",lambda:self.navigate(Page.LIGHTING))
+        cmd("Vehicle","Engine sound...",lambda:self.navigate(Page.ENGINE))
+        cmd("Vehicle","Inspect handling",lambda:self.navigate(Page.HANDLING))
         cmd("Tools","Validate project",self.validate_async,None,"F7")
         cmd("Tools","Open build directory",self.open_builds,project=False)
         cmd("View","Viewport only",self.full_view,None,"F11")
         cmd("View","Hierarchy",self.show_hierarchy,None,"Ctrl+Alt+H")
-        cmd("View","Restore layout",self.restore_layout)
+        cmd("View","Reset layout",self.restore_layout)
         cmd("View","Output panel",self.toggle_console,None,"Ctrl+J")
+        from application_panel import about, updates, QDesktopServices, QUrl, REPO
+        from support_report import preview
+        cmd("Help","Check for Updates",lambda: updates(self),project=False)
+        cmd("Help","Export Diagnostic Report",lambda: preview(self),project=False)
+        cmd("Help","Report a Bug",lambda: QDesktopServices.openUrl(QUrl(REPO+"/issues/new/choose")),project=False)
+        cmd("Help","About Vehicle Forge",lambda: about(self),project=False)
         cmd("Help","Quick Start Guide",self.guide,project=False)
+        cmd("Help","Editor help",lambda:show_help(self),None,"F1",False)
         if platform_support.IS_WINDOWS:
             from runtime_terms import review_terms
             cmd("Help","Microsoft runtime terms",lambda:review_terms(self),project=False)
         cmd("Help","GTA V import guide",self.import_guide,project=False)
-        spacer=QWidget()
-        spacer.setStyleSheet("background:transparent")
-        spacer.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Preferred)
-        self.tools.addWidget(spacer)
         self.profile_button=QToolButton()
+        self.profile_button.setIcon(icon("profile"))
+        self.profile_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.profile_button.setAccessibleName("Change runner")
         self.profile_button.clicked.connect(lambda:self.runner_dialog())
         self.profile_button.setToolTip("Change runner")
-        self.tools.addWidget(self.profile_button)
+        cmd("Tools","Runner setup…",self.runner_dialog,project=False)
         cmd("Build","Install a saved build…",self.install_build,project=False)
         cmd("Build","Restore previous vehicle…",lambda:self.install_build(history=True),project=False)
         cmd("Build","Check game startup",lambda:self.stage(False),project=False)
-        cmd("Build","Compile vehicle",lambda:self.build(False),None,"F8")
-        add=cmd("Build","Compile and install",lambda:self.build(True),0xe896,"Ctrl+F8",short="Compile && Install")
+        cmd("Build","Compile vehicle",lambda:self.build(False),"build","F8")
+        add=cmd("Build","Compile and install",lambda:self.build(True),"cube","Ctrl+F8",short="Compile && Install")
         self.install_action=add
         self.tools.widgetForAction(add).setObjectName("install")
-        add.setIcon(icon(0xe896,"#132a26"))
-        cmd("Build","Launch Game",self.launch_game,0xe768,project=False,short="Launch Game")
+        add.setIcon(icon("cube",COLORS["dark"]))
+        launch=cmd("Build","Launch Game",self.launch_game,"play",project=False,short="Launch Game")
+        self.tools.widgetForAction(launch).setObjectName("launch")
         for a in self.requires:a.setEnabled(False)
         self.split=QSplitter()
         self.vertical=QSplitter(Qt.Vertical)
         self.vertical.addWidget(self.split)
         self.vertical.setCollapsible(0,False)
-        col.addWidget(self.vertical,1)
+        self.editor_row=QHBoxLayout()
+        self.editor_row.setSpacing(0)
+        self.editor_row.addWidget(self.vertical,1)
+        col.addLayout(self.editor_row,1)
         self.left=QWidget()
         self.split.addWidget(self.left)
         l=QVBoxLayout(self.left)
-        l.setContentsMargins(8,8,8,8)
-        title=QLabel("PROJECT")
-        title.setObjectName("eyebrow")
-        l.addWidget(title)
-        self.nav=QListWidget()
-        self.nav.setObjectName("nav")
-        self.nav.setIconSize(QSize(ICON,ICON))
-        for i,s in enumerate(PAGES):
-            item=QListWidgetItem(icon(GLYPHS[i]),"  "+s,self.nav)
-            item.setToolTip(s)
-        self.nav.setMaximumHeight(12*32)
-        self.nav.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        l.setContentsMargins(5,2,5,4)
+        l.setSpacing(2)
+        self.workspace_title=QLabel("Workspace")
+        self.workspace_title.setObjectName("panelTitle")
+        self.workspace_title.setContentsMargins(9,4,0,4)
+        l.addWidget(self.workspace_title)
+        self.nav=rail()
+        self.active_section=None
+        self.deep_links={}
         self.project_split=QSplitter(Qt.Vertical)
         self.project_split.setChildrenCollapsible(False)
         l.addWidget(self.project_split)
         self.project_split.addWidget(self.nav)
+        self.nav.setMaximumHeight(len(SECTIONS)*34+2)
         hierarchy=QWidget()
         self.project_split.addWidget(hierarchy)
         l=QVBoxLayout(hierarchy)
         l.setContentsMargins(0,5,0,0)
-        section=QLabel("HIERARCHY")
-        section.setObjectName("eyebrow")
-        l.addWidget(section)
+        l.setSpacing(4)
+        self.scene_title=section=QLabel("Scene")
+        section.setContentsMargins(9,0,0,0)
+        section.setObjectName("panelTitle")
+        title_row=QHBoxLayout()
+        title_row.addWidget(section, 1)
+        l.addLayout(title_row)
         self.search=QLineEdit()
-        self.search.setPlaceholderText("Filter meshes and materials")
+        self.search.setPlaceholderText("Search scene…")
+        self.search.setAccessibleName("Filter meshes and materials")
+        self.search.addAction(icon("search",COLORS["muted"]), QLineEdit.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter_tree)
         l.addWidget(self.search)
-        self.tree=QTreeWidget()
+        self.tree=SceneTree()
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(14)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.tree.setToolTip("Select meshes or materials. Ctrl-click to toggle, Shift-click for a range.")
+        self.tree.itemSelectionChanged.connect(self.select_geometry)
         self.tree.currentItemChanged.connect(self.inspect)
         self.tree.itemChanged.connect(self.visibility)
         l.addWidget(self.tree,2)
-        self.project_split.setSizes([365,240])
+        from selection_menu import attach
+        attach(self, title_row)
+        self.project_split.setSizes([440,304])
         self.installed=QListWidget()
         self.installed.setMaximumHeight(180)
         self.installed.currentItemChanged.connect(self.package_details)
         self.panel_map={}
+        self.page_widgets={}
         self.clean_state=""
         self.validation="Unchecked"
         self.last_job=""
         return self.split
 
+    def edit_history(self,redo):
+        if self.active_section==Page.LIGHTING:
+            self.lighting.history(redo)
+        elif self.active_section==Page.OVERVIEW and getattr(self,"identity_redo" if redo else "identity_undo",None):
+            self.identity_history(redo)
+        else:
+            self.view.history(redo)
+
     def init_inspector(self):
         self.inspector=QWidget()
         layout=QVBoxLayout(self.inspector)
-        layout.setContentsMargins(7,6,6,2)
-        self.heading=QLabel("Overview")
-        self.heading.setObjectName("head")
-        layout.addWidget(self.heading)
-        self.section_picker=QComboBox()
-        self.section_picker.setAccessibleName("Project section")
-        self.section_picker.addItems(PAGES+["Hierarchy"])
-        self.section_picker.activated.connect(
-            lambda i:self.show_hierarchy() if i==len(PAGES) else self.navigate(i))
+        layout.setContentsMargins(1,1,1,0)
+        layout.setSpacing(3)
+        self.panel_heading=QFrame()
+        self.panel_heading.setObjectName("panelHeading")
+        title=QHBoxLayout(self.panel_heading)
+        title.setContentsMargins(12,7,10,7)
+        title.setSpacing(10)
+        self.heading_icon=QLabel()
+        title.addWidget(self.heading_icon)
+        self.heading=Caption("Overview","head")
+        title.addWidget(self.heading,1)
+        self.help_button=tool("Editor help","info",lambda:show_help(self),size=17)
+        title.addWidget(self.help_button)
+        layout.addWidget(self.panel_heading)
+        self.section_picker=picker()
+        self.section_picker.activated.connect(self._open_row)
         self.section_picker.hide()
+        self.quick_rail=CompactRail(self.section_picker,self._open_row)
+        self.editor_row.insertWidget(0,self.quick_rail)
         layout.addWidget(self.section_picker)
         self.viewport_only=False
         self.narrow=None
-        self.tabs=QTabWidget()
-        self.tabs.tabBar().hide()
+        self.tabs=InspectorTabs(self.nav)
         layout.addWidget(self.tabs)
         self.split.addWidget(self.inspector)
         self.split.setCollapsible(1,False)
-        self.split.setSizes([216,940,348])
+        self.split.setSizes([254,960,390])
         self.split.setStretchFactor(1,1)
-        self.left.setMinimumWidth(196)
+        self.left.setMinimumWidth(max(198,self.nav.fontMetrics().horizontalAdvance("Damage & Collision")+ICON+52))
         self.inspector.setMinimumWidth(344)
 
     def page(self,tab):
@@ -267,86 +357,177 @@ class Workspace:
         s.setWidget(w)
         self.tabs.addTab(s,tab)
         self.panel_map[tab]=layout
+        self.page_widgets[tab]=s
         return layout
+
+    def _subsection(self, body, title, route):
+        """Keep old diagnostic targets reachable in their new parent categories."""
+        position = body.count()
+        children = disclosure(body, title)
+        self.deep_links[route] = body.itemAt(position).widget()
+        return children
+
+    def _installed_tools(self, expanded=True):
+        if not expanded or self.proc:
+            return
+        self.refresh()
+        if self.installed.count() and self.installed.currentRow() < 0:
+            self.installed.setCurrentRow(0)
+
+    def _import_page(self):
+        from import_dialog import auto_import, diagnostics
+        from gta5_import import import_vehicle
+        box = self.page("Model")
+        box.addWidget(self.source)
+        self.model_info = InfoRows()
+        box.addWidget(self.model_info)
+        self.resource_path = QLineEdit()
+        self.resource_path.setAccessibleName("Local source file")
+        self.resource_path.setReadOnly(True)
+        button(box,"Import vehicle…",lambda:auto_import(self),True).setToolTip(
+            "Open a new project from an archive, model or existing source package.")
+        self.refresh_source = button(box,"Refresh textures in a copy…",
+                                     lambda:import_vehicle(self,refresh=True))
+        self.refresh_source.setToolTip(
+            "Reimport the original archive into a new project. Ambiguous changes require review.")
+        button(box,"Review import…",lambda:diagnostics(self)).setToolTip(
+            "Check the source geometry and inspect component or texture warnings.")
+        detail = self._subsection(box, "Levels of detail", Page.DETAIL)
+        self.deep_links[Page.DETAIL].setToolTip(tip("LOD"))
+        self.lod_info = text("")
+        detail.addWidget(self.lod_info)
+        row = QGridLayout()
+        detail.addLayout(row)
+        for i, caption in enumerate(("Source", "High", "Medium", "Distant")):
+            item = QPushButton(caption)
+            item.clicked.connect(lambda _checked=False, n=i:self.set_lod(n))
+            item.setToolTip("Show this level in the viewport. The game selects its own level.")
+            row.addWidget(item,i//2,i%2)
+        button(detail,"Compare detail levels",self.compare_detail,True).setToolTip(
+            "Count triangles for each level before installing. The total excludes parts added by the donor.")
+        self.reduction=text("")
+        detail.addWidget(self.reduction)
+        self.reduction_meshes=QComboBox()
+        self.reduction_meshes.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.reduction_meshes.setAccessibleName("Reduced meshes by triangle count")
+        self.reduction_meshes.setToolTip("Select a mesh to highlight it in the current view.")
+        self.reduction_meshes.activated.connect(self.show_reduction)
+        detail.addWidget(self.reduction_meshes)
+        self.refresh_comparison(None,0)
+        button(detail,"Rebuild all resources",lambda:self.build(False))
+        geometry = disclosure(box, "Geometry and orientation")
+        button(geometry,"Isolate selection",self.isolate)
+        button(geometry,"Show all geometry",self.show_all)
+        button(geometry,"Frame vehicle",self.reset)
+        geometry.addWidget(text("Orientation"))
+        geometry.addWidget(self.orientation)
+        geometry.addWidget(text("Import mode"))
+        geometry.addWidget(self.import_mode)
+        more = disclosure(box, "Source options")
+        more.addWidget(self.resource_path)
+        button(more,"Choose a GTA V archive or folder…",lambda:import_vehicle(self))
+        button(more,"Choose a GLB, glTF or OBJ…",self.import_file)
+        button(more,"Review a GLB or glTF before importing…",self.wizard)
+        button(more,"GTA V import guide",self.import_guide)
+        box.addStretch()
+
+    def _build_page(self):
+        from import_dialog import diagnostics
+        box = self.page("Build")
+        self.runner_target=Caption()
+        self.runner_target.setAccessibleName("Runner")
+        self.runner_target.setObjectName("eyebrow")
+        box.addWidget(self.runner_target)
+        self.runner_notice=TaskHint(style="error")
+        box.addWidget(self.runner_notice)
+        self.session_action=TaskHint()
+        box.addWidget(self.session_action)
+        self.choose_target=button(box,"Choose runner…",self.runner_dialog)
+        self.build_state=InfoRows()
+        box.addWidget(self.build_state)
+        self.requirements=TaskHint()
+        box.addWidget(self.requirements)
+        button(box,"Compile && Install",lambda:self.build(True),True).setToolTip(
+            "Check the project, then install or update this vehicle.")
+        row = QHBoxLayout()
+        box.addLayout(row)
+        button(row,"Validate source",self.validate_async)
+        button(row,"Compile only",lambda:self.build(False))
+        button(box,"Compatibility report…",lambda:diagnostics(self))
+        runner_details=disclosure(box,"Runner details")
+        self.runner_label=text(self.runner_summary())
+        runner_details.addWidget(self.runner_label)
+        library_box = self._subsection(box, "Installed vehicles", Page.INSTALLED)
+        self.deep_links[Page.INSTALLED].toggled.connect(self._installed_tools)
+        self.package_summary=TaskHint()
+        library_box.addWidget(self.package_summary)
+        button(library_box,"Refresh session status",self._installed_tools)
+        self.installed.setAccessibleName("Installed vehicle packages")
+        library_box.addWidget(self.installed)
+        self.package_facts=InfoRows()
+        library_box.addWidget(self.package_facts)
+        self.package_info=text("Select an installed vehicle.")
+        self.package_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        package=disclosure(library_box,"Installed files")
+        package.addWidget(self.package_info)
+        button(package,"Recheck files",self.package_details)
+        button(library_box,"Open package directory",self.open_package_directory)
+        button(library_box,"Open project…",self.open_file)
+        button(library_box,"Install a saved build…",self.install_build)
+        button(library_box,"Restore previous vehicle…",lambda:self.install_build(history=True))
+        button(library_box,"Remove selected…",self.uninstall).setObjectName("remove")
+        more=disclosure(box,"More build tools")
+        button(more,"Check build prerequisites",lambda:self.start_job("requirements"))
+        button(more,"Original game files && resources…",self.prepare_references)
+        button(more,"Install existing package…",self.copy_package)
+        button(more,"Export source package",self.export_file)
+        button(more,"Open build directory",self.open_builds)
+        button(more,"Show output",lambda:self.console.setVisible(True))
+        if (HOME/"multi-host.json").is_file():
+            more.addWidget(text("ISOLATED HOST   /   BETWEEN SESSIONS"))
+            button(more,"Build startup",lambda:self.stage(False))
+            button(more,"Build startup + launch",lambda:self.stage(True))
+        box.addStretch()
 
     def complete_shell(self,col):
         self.overlay_preference=None
-        self.panel_map["Materials"].insertWidget(0,text("Material assignment"))
-        self.panel_map["Materials"].insertWidget(2,text("Use the hierarchy to find and highlight materials. Swatches show source color without texture sampling."))
-        for title in ("Model","LODs","Build","Packages"):
-            box=self.page(title)
-            if title=="Model":
-                self.model_info=text("")
-                box.addWidget(self.model_info)
-                button(box,"Isolate selection",self.isolate)
-                button(box,"Show all geometry",self.show_all)
-                button(box,"Frame vehicle",self.reset)
-                box.addWidget(text("Visibility changes affect the preview only. Use Components for compiled donor exclusions."))
-            elif title=="LODs":
-                self.lod_info=text("")
-                box.addWidget(self.lod_info)
-                for i,s in enumerate(("Source","High","Medium","Distant")):
-                    button(box,s,lambda n=i:self.set_lod(n))
-                box.addWidget(text("Fitted views estimate geometry after wheel alignment. The runtime selects the active native LOD. Compile to rebuild all three resources."))
-                button(box,"Rebuild all resources",lambda:self.build(False))
-            elif title=="Build":
-                self.build_state=text("Validate the source before compiling.")
-                box.addWidget(self.build_state)
-                self.requirements=text("Native prerequisites have not been checked.")
-                box.addWidget(self.requirements)
-                button(box,"Compile && Install",lambda:self.build(True),True)
-                button(box,"Change runner…",self.runner_dialog)
-                box=disclosure(box,"More build tools")
-                button(box,"Check build prerequisites",lambda:self.start_job("requirements"))
-                button(box,"Original game files && resources…",self.prepare_references)
-                self.runner_label=text(self.runner_summary())
-                self.runner_label.setWordWrap(True)
-                box.addWidget(self.runner_label)
-                button(box,"Install existing package…",self.copy_package)
-                button(box,"Validate source",self.validate_async)
-                button(box,"Compile vehicle",lambda:self.build(False))
-                button(box,"Export source package",self.export_file)
-                button(box,"Open build directory",self.open_builds)
-                button(box,"Show output",lambda:self.console.setVisible(True))
-                if (HOME/"multi-host.json").is_file():
-                    box.addWidget(text("ISOLATED HOST   /   BETWEEN SESSIONS"))
-                    button(box,"Build startup",lambda:self.stage(False))
-                    button(box,"Build startup + launch",lambda:self.stage(True))
-            else:
-                self.package_summary=text("")
-                box.addWidget(self.package_summary)
-                button(box,"Refresh session status",self.refresh)
-                box.addWidget(self.installed)
-                self.package_info=text("Select an installed vehicle.")
-                box.addWidget(self.package_info)
-                button(box,"Inspect installed dependencies",self.package_details)
-                button(box,"Open package directory",self.open_package_directory)
-                button(box,"Open source package",self.open_file)
-                button(box,"Install existing package…",self.copy_package)
-                button(box,"Compile && Install current project",lambda:self.build(True))
-                button(box,"Remove selected…",self.uninstall).setObjectName("remove")
-            self.panel_map[title].addStretch()
+        self._import_page()
+        self._build_page()
+        from part_inspectors import GlassInspector, DamageInspector
+        self.glass_panel=GlassInspector(self, self.page("Glass"))
+        self.damage_panel=DamageInspector(self, self.page("Damage"))
         from lighting_panel import LightingPanel
         self.lighting=LightingPanel(self)
         self.page("Lighting").addWidget(self.lighting)
-        self.status=QLabel()
-        self.status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
-        self.statusBar().addWidget(self.status,1)
+        self.status=Caption()
+        self.status.setMaximumWidth(375)
+        self.status_mark=QLabel()
+        self.status_mark.setObjectName("statusMark")
+        self.status_mark.setFixedWidth(23)
+        self.statusBar().addWidget(self.status_mark)
+        self.statusBar().addWidget(self.status,4)
+        self.stats_divider=divider()
+        self.statusBar().addWidget(self.stats_divider)
+        self.stats.setObjectName("projectStats")
+        self.statusBar().addWidget(self.stats,5)
+        self.lod_label=QLabel("LOD")
+        self.lod_label.setObjectName("lodCaption")
+        self.lod_label.setBuddy(self.lod)
+        self.lod_label.setToolTip(tip("LOD"))
+        self.lod_divider=divider()
+        self.statusBar().addPermanentWidget(self.lod_divider)
+        self.statusBar().addPermanentWidget(self.lod_label)
+        self.statusBar().addPermanentWidget(self.lod)
+        self.statusBar().addPermanentWidget(self.profile_button)
+        def status_mode(index):
+            self._status_layout(index)
+            if getattr(self,"term_help",None) and self.term_help.isVisible():
+                self.term_help.focus_page(self.active_section if index==0 else None)
+        self.stack.currentChanged.connect(status_mode)
+        status_mode(self.stack.currentIndex())
         from activity import Activity
         self.activity=Activity(self)
-        container=QWidget()
-        outer=QVBoxLayout(container)
-        outer.setContentsMargins(0,0,0,0)
-        outer.setSpacing(0)
-        # Extremely small work areas can still reach every control, including
-        # the optional console and the library, without resizing off-screen.
-        scroll=QScrollArea()
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self.takeCentralWidget())
-        outer.addWidget(scroll,1)
-        outer.addWidget(self.activity)
-        self.setCentralWidget(container)
+        self.centralWidget().layout().addWidget(self.activity)
         self.progress=QProgressBar()
         self.progress.setFixedSize(105,6)
         self.progress.hide()
@@ -369,17 +550,32 @@ class Workspace:
         hide.setIcon(icon(0xe70d))
         hide.setToolTip("Hide output (Ctrl+J)")
         hide.clicked.connect(self.console.hide)
-        self.console.setCornerWidget(hide)
+        corner=QWidget()
+        actions=QHBoxLayout(corner)
+        actions.setContentsMargins(0,0,0,0)
+        support=QToolButton()
+        support.setIcon(icon("diagnostics"))
+        support.setToolTip("Export Diagnostic Report")
+        support.setAccessibleName("Export Diagnostic Report")
+        support.clicked.connect(lambda: __import__("support_report").preview(self))
+        actions.addWidget(support)
+        actions.addWidget(hide)
+        self.console.setCornerWidget(corner)
         self.console.hide()
         b=QToolButton()
-        b.setText("Output   Ctrl+J")
+        b.setText("Output")
+        b.setIcon(icon("output"))
+        b.setToolTip("Build output and diagnostics   Ctrl+J")
+        b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         b.clicked.connect(self.toggle_console)
         self.statusBar().addPermanentWidget(b)
         self.stack.currentChanged.connect(lambda index:b.setVisible(index==0))
         b.hide()
         self.guides.clicked.connect(self.pin_guides)
-        self.nav.currentRowChanged.connect(self.navigate)
-        self.nav.setCurrentRow(0)
+        self.nav.currentRowChanged.connect(self._open_row)
+        # Re-selecting the active section must return from compact hierarchy too.
+        self.nav.itemClicked.connect(lambda _item:self.arrange_panels() if self.narrow else None)
+        self.navigate(Page.OVERVIEW)
         self.dirty_tick=QTimer(self)
         self.dirty_tick.timeout.connect(self.update_status)
         self.dirty_tick.start(900)
@@ -407,28 +603,42 @@ class Workspace:
     def hierarchy(self,doc,rows):
         block=QSignalBlocker(self.tree)
         self.tree.clear()
+        self.chrome.note.clear_source()
         self.view.hidden=set()
+        self.view.focus=None
+        self.mesh_items=[]
         self.search.clear()
         root=QTreeWidgetItem(self.tree,[self.p["name"]])
         root.setExpanded(True)
+        root.setIcon(0,icon("cube"))
         groups={s:QTreeWidgetItem(root,[s]) for s in ("Body","Interior","Lights","Materials","Seats","Wheels","Skeleton","Collision","Optional components","LODs")}
+        for title,symbol in zip(groups,("folder","seat","lighting","materials","seat","wheels","donor","damage","components","solid")):
+            groups[title].setIcon(0,icon(symbol))
+        self.anchor_items={}
         for k in ("left","right","lf","rf","lr","rr"):
             s="Seats" if len(k)>2 else "Wheels"
-            node=QTreeWidgetItem(groups[s],[{"left":"Driver · left","right":"Passenger · right","lf":"Front left","rf":"Front right","lr":"Rear left","rr":"Rear right"}[k]])
+            node=QTreeWidgetItem(groups[s],[{"left":"Front left","right":"Front right","lf":"Front left","rf":"Front right","lr":"Rear left","rr":"Rear right"}[k]])
             node.setData(0,Qt.UserRole,("anchor",k))
+            self.anchor_items[k]=node
         for i,m in enumerate(doc["meshes"]):
             title=m.get("name") or f"Mesh {i}"
             roles={rows[p["material"]]["role"] for p in m["primitives"] if "material" in p}
             key="Interior" if "interior" in roles else "Lights" if "light" in roles else "Wheels" if "rubber" in roles else "Body"
             item=QTreeWidgetItem(groups[key],[title])
+            self.mesh_items.append(item)
             item.setData(0,Qt.UserRole,("mesh",i))
+            item.setIcon(0,icon("mesh"))
             item.setToolTip(0,title)
             item.setCheckState(0,Qt.Checked)
+        self.material_items=[]
+        from native_materials import srgb
         for i,m in enumerate(rows):
             item=QTreeWidgetItem(groups["Materials"],[m["name"]])
+            self.material_items.append(item)
             item.setData(0,Qt.UserRole,("material",i))
             pix=QPixmap(16,16)
-            pix.fill(QColor.fromRgbF(*[max(0,min(1,x))**(1/2.2) for x in m["linear"][:3]]))
+            colour=doc["materials"][i].get("_liveryPaint",m["linear"])
+            pix.fill(QColor(*(srgb(x) for x in colour[:3])))
             item.setIcon(0,QIcon(pix))
             self.material.setItemIcon(i,QIcon(pix))
         self.attachment_nodes={}
@@ -442,9 +652,15 @@ class Workspace:
             item=QTreeWidgetItem(groups["LODs"],[s])
             item.setData(0,Qt.UserRole,("lod",i))
         for s in ("Skeleton","Collision"):
-            QTreeWidgetItem(groups[s],["Inherited · "+self.p["template"]]).setData(0,Qt.UserRole,("profile",0))
+            QTreeWidgetItem(groups[s],["From "+self.p["template"].replace("_"," ").title()]).setData(0,Qt.UserRole,("profile",Page.DAMAGE if s=="Collision" else Page.DONOR))
         for s,g in groups.items():g.setText(0,f"{s}   {g.childCount()}")
-        self.model_info.setText(f"{len(doc['meshes'])} meshes   /   {len(rows)} materials\n\n"+self.p["source"])
+        source=self.p.get("gta5",{})
+        self.refresh_source.setVisible(bool(source))
+        self.model_info.set_rows((("Edition",source.get("edition")),("Model",source.get("sourceModel")),
+                                  ("Meshes",len(doc["meshes"])),("Materials",len(rows))))
+        self.resource_path.setText(self.p["source"])
+        self.resource_path.setCursorPosition(0)
+        self.resource_path.setToolTip(self.p["source"])
 
     def visibility(self,item,col):
         key=item.data(0,Qt.UserRole)
@@ -452,20 +668,92 @@ class Workspace:
         if key[0]=="optional":self.attachments[key[1]].setChecked(item.checkState(0)==Qt.Checked)
         if key[0]=="mesh":
             (self.view.hidden.discard if item.checkState(0)==Qt.Checked else self.view.hidden.add)(key[1])
+            self.lighting.simulator.relight()
             self.view.update()
 
+    def _reveal(self, item):
+        if item.isHidden():
+            self.search.clear()
+        if item.parent():
+            item.parent().setExpanded(True)
+        self.tree.scrollToItem(item)
+
+    def reveal_lamps(self, parts):
+        """Show the owning scene nodes without selecting all their triangles."""
+        if self.active_section != Page.LIGHTING or self.view.lighting is None:
+            return
+        meshes = {self.view.parts[p.index][0] for p in parts if p.index < len(self.view.parts)}
+        if not meshes and self.view.selection:
+            return
+        if meshes:
+            self.view.focus = None
+        with QSignalBlocker(self.tree):
+            self.tree.clearSelection()
+            for i in sorted(meshes):
+                if 0 <= i < len(self.mesh_items):
+                    item = self.mesh_items[i]
+                    self._reveal(item)
+                    item.setSelected(True)
+
+    def select_surface(self, hit, add):
+        """Preserve the current editor while routing picks to their exact slot."""
+        self.select_mesh(self.view.parts[hit[0]][0] if hit else None, add, hit)
+
+    def select_mesh(self, mesh, add, hit=None):
+        with QSignalBlocker(self.tree):
+            if not add:
+                self.tree.clearSelection()
+            if mesh is not None and 0 <= mesh < len(self.mesh_items):
+                item = self.mesh_items[mesh]
+                self._reveal(item)
+                item.setSelected(not item.isSelected())
+        self.select_geometry(hit)
+
+    def select_geometry(self, hit=None):
+        keys = (item.data(0,Qt.UserRole) for item in self.tree.selectedItems())
+        view = self.view
+        self.chrome.note.hit = hit
+        view.selection = frozenset(key for key in keys if key and key[0] in ("mesh","material","anchor"))
+        if self.active_section==Page.WHEELS and len(view.selection)==1:
+            kind,key=next(iter(view.selection))
+            if kind=="anchor" and key in self.wheels and key in view._active_targets() and key!=view.selected:
+                view.pick(key,highlight=False)
+        if view.focus and view.focus[0] == "mesh":
+            self._inspect_geometry(hit)
+        view.update()
+
+    def _inspect_geometry(self, hit=None):
+        view = self.view
+        if not view.focus or view.focus[0] != "mesh":
+            return
+        indices = ([hit[0]] if hit else [i for i,p in enumerate(view.parts) if p[0] == view.focus[1]])
+        if self.active_section == Page.MATERIALS:
+            slots = {view.parts[i][1] for i in indices if 0 <= view.parts[i][1] < self.material.count()}
+            if len(slots) == 1:
+                self.show_material(next(iter(slots)))
+        elif self.active_section == Page.LIGHTING and hasattr(self.lighting, "select_region"):
+            panel = self.lighting
+            roots = {"%s:%s" % view.part_keys[i] for i in indices
+                     if i < len(view.part_keys) and view.part_keys[i]}
+            matches = roots.intersection(panel.tree_items)
+            if len(matches) == 1:
+                panel.mode.setCurrentIndex(0)
+                panel.properties.setChecked(True)
+                panel.select_region(next(iter(matches)), hit[1] if hit else None)
+
     def isolate(self):
-        key=self.view.focus
-        if not key or key[0] not in ("mesh","material"):raise ValueError("Select a mesh or material in the hierarchy first.")
-        self.show_all({p[0] for p in self.view.parts if p[0 if key[0]=="mesh" else 1]==key[1]})
+        visible={part[0] for i,part in enumerate(self.view.parts)
+                 if part[0] not in self.view.hidden and self.view.part_selected(i)}
+        if not visible:raise ValueError("Select a visible mesh or material in the hierarchy first.")
+        self.show_all(visible)
 
     def show_all(self,only=None):
-        it=QTreeWidgetItemIterator(self.tree)
-        while it.value():
-            item=it.value()
-            key=item.data(0,Qt.UserRole)
-            if key and key[0]=="mesh":item.setCheckState(0,Qt.Checked if only is None or key[1] in only else Qt.Unchecked)
-            it+=1
+        with QSignalBlocker(self.tree):
+            for i,item in enumerate(self.mesh_items):
+                item.setCheckState(0,Qt.Checked if only is None or i in only else Qt.Unchecked)
+        self.view.hidden=set() if only is None else set(range(len(self.mesh_items)))-only
+        self.lighting.simulator.relight()
+        self.view.update()
 
     def pin_guides(self, checked):
         self.overlay_preference=checked
@@ -473,44 +761,161 @@ class Workspace:
     def context_guides(self, page):
         show=self.overlay_preference
         if show is None:
-            show=page in (4,5) and self.prefs.value("contextGuides", True, type=bool)
+            show=page in (Page.INTERIOR,Page.WHEELS) and self.prefs.value("contextGuides", True, type=bool)
         self.guides.setChecked(show)
 
-    def navigate(self,i):
-        if i<0:return
-        if self.nav.currentRow()!=i:
-            self.nav.setCurrentRow(i)
+    def _open_row(self, row):
+        if 0 <= row < len(SECTIONS):
+            self.navigate(SECTIONS[row].page)
+        elif row == len(SECTIONS):
+            self.show_hierarchy()
+
+    def navigate(self, page):
+        if page < 0:
             return
-        self.section_picker.setCurrentIndex(i)
-        if self.narrow and self.left.isVisible() and not self.viewport_only:
+        target = PARENT.get(page, page)
+        section = BY_PAGE[target]
+        if self.active_section == Page.ANIMATIONS and target != Page.ANIMATIONS and self.panel_preview.pose:
+            self.panel_preview.clear()
+        if self.active_section == Page.INTERIOR and target != Page.INTERIOR:
+            self.seats_panel.leave()
+        if self.active_section == Page.GLASS and target != Page.GLASS:
+            self.glass_panel.release()
+        if self.active_section==Page.WHEELS and target!=Page.WHEELS:
+            self.view.cabin_targets=None
+        self.active_section = target
+        self.wheel_panel.available()
+        from editor_help import TOPICS
+        self.help_button.setToolTip(tip(TOPICS[target][0])+"\nOpen editor help   F1")
+        if getattr(self,"term_help",None) and self.term_help.isVisible():
+            self.term_help.focus_page(target)
+        row = ROW[target]
+        if self.nav.currentRow() != row:
+            with QSignalBlocker(self.nav):
+                self.nav.setCurrentRow(row)
+        self.section_picker.setCurrentIndex(row)
+        self.quick_rail.select(row)
+        if self.narrow and not self.viewport_only:
             self.left.hide()
             self.inspector.show()
-        self.heading.setText(PAGES[i])
-        self.tabs.setCurrentIndex([0,5,1,2,2,2,3,4,6,7,8,9][i])
-        if i!=11:
+        self.heading.setText(self.nav.item(row).text().strip())
+        self.heading_icon.setPixmap(icon(section.glyph,size=22).pixmap(22,22))
+        scroll = self.page_widgets[section.panel]
+        self.tabs.setCurrentWidget(scroll)
+        if target != Page.LIGHTING:
             self.lighting.emitters.stop()
-        self.view.lighting=self.lighting if i==11 else None
-        if self.p:self.context_guides(i)
-        if self.p and i==11:
+        self.view.lighting = self.lighting if target == Page.LIGHTING else None
+        if self.p:
+            if target in (Page.INTERIOR,Page.WHEELS):
+                with QSignalBlocker(self.guides):self.context_guides(target)
+            else:
+                self.context_guides(target)
+        if self.p and target == Page.LIGHTING:
+            fitted = self.lod.currentIndex() != 0
             self.lod.setCurrentIndex(0)
-            self.view.focus=None
-            self.view.targets={}
-            self.view.lines=[]
-            self.lighting.refresh()
-        self.view.update()
-        if i in (3,4,5):
-            for widget,sections in self.sections:widget.setVisible(i in sections)
-            if i in (4,5) and self.p:
-                self.lod.setCurrentIndex(0)
+            self.tree.clearSelection()
+            self.view.focus = None
+            self.view.targets = {}
+            self.view.lines = []
+            # Loading source primitives must precede source triangle selections.
+            if fitted:
                 self.preview()
-                if i==4:
-                    import anchor_editor
-                    anchor_editor.read_native_pose(self,quiet=True)
-                if self.guides.isChecked():self.view.pick("left" if i==4 else "lf")
-        if i==9:
+            else:
+                self.lighting.refresh()
+        if target in (Page.ANIMATIONS, Page.INTERIOR, Page.WHEELS):
+            for widget, sections in self.sections:
+                widget.setVisible(target in sections)
+            if target in (Page.INTERIOR, Page.WHEELS) and self.p:
+                import anchor_editor
+                if self.lod.currentIndex()!=0 or not self.view.parts:
+                    self.lod.setCurrentIndex(0)
+                    self.preview()
+                else:
+                    anchor_editor.refresh_guides(self)
+                if target == Page.INTERIOR:
+                    anchor_editor.read_native_pose(self, quiet=True)
+                if self.guides.isChecked():
+                    key=self.seats_panel.side if target==Page.INTERIOR else self.wheel_panel.preferred()
+                    if key in self.view.targets:self.view.pick(key, highlight=False)
+            scroll.verticalScrollBar().setValue(0)
+        if self.p and target == Page.MATERIALS:
+            self._inspect_geometry(self.chrome.note.hit)
+        if self.p and target == Page.HANDLING:
+            self.handling_panel.enter()
+        if self.p and target == Page.GLASS:
+            self.glass_panel.refresh()
+        if self.p and target == Page.DAMAGE:
+            self.damage_panel.refresh()
+        if target == Page.BUILD:
             self.runner_label.setText(self.runner_summary())
-        if i==10 and not self.proc:self.refresh()
-        if i==10 and self.installed.count() and self.installed.currentRow()<0:self.installed.setCurrentRow(0)
+        if page in (Page.DETAIL, Page.INSTALLED):
+            self.deep_links[page].setChecked(True)
+            scroll.ensureWidgetVisible(self.deep_links[page])
+        self.view.update()
+
+    def current_comparison(self):
+        comparison=getattr(self,"detail_comparison",None)
+        if comparison is not None:
+            from detail_comparison import signature
+            if (comparison.original is not self.material_editor.original or
+                    comparison.state!=signature(self.p)):
+                self.detail_comparison=comparison=None
+        return comparison
+
+    def compare_detail(self):
+        if not self.p or self.proc or getattr(self,"reading",False):
+            return
+        from activity import read_task, CancelledError
+        from detail_comparison import inspect
+        from copy import deepcopy
+        try:
+            self.sync()
+            vehicle=deepcopy(self.p)
+            original=self.material_editor.original
+            data=self.data
+            self.detail_comparison=read_task(self,"Measuring detail…",
+                lambda **kw:inspect(vehicle,original,data,**kw),progressive=True)
+        except CancelledError:
+            return
+        except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError) as exc:
+            self.activity.failed("Could not compare detail",exc,self.compare_detail)
+            return
+        self.set_lod(2)
+
+    def refresh_comparison(self,comparison,tier):
+        choices=self.reduction_meshes
+        choices.clear()
+        self.reduction.setToolTip("")
+        if comparison is None:
+            self.reduction.setText("Fitted views are estimates.")
+        else:
+            note=comparison.summary()
+            if tier:
+                level=comparison.levels[tier-1]
+                self.reduction.setToolTip(f"Sections    {level.sections:,}\nVertices before glass separation    {level.vertices:,}")
+                cfg=self.p["config"]
+                if cfg.get("wheel_source")=="native":
+                    note+="\nDonor wheels appear in game only. Source shows the original wheels."
+                elif cfg.get("retain_native_tyres"):
+                    note+="\nNative tyres appear in game only."
+            changes=comparison.changes(tier)
+            if changes:
+                note+="\nSelect a mesh to compare with High."
+                choices.addItem("Most reduced meshes")
+                for mesh,before,after in changes:
+                    name=self.doc["meshes"][mesh].get("name") or f"Mesh {mesh}"
+                    choices.addItem(f"−{before-after:,}   {name}",mesh)
+                    choices.setItemData(choices.count()-1,f"{name}\n{before:,} to {after:,} triangles",Qt.ToolTipRole)
+            elif tier<2:
+                note+="\nChoose Medium or Distant to inspect lost detail."
+            self.reduction.setText(note)
+        choices.setVisible(choices.count()>1)
+
+    def show_reduction(self,i):
+        mesh=self.reduction_meshes.itemData(i)
+        if mesh is None or self.current_comparison() is None:
+            return
+        self.select_mesh(mesh,False)
 
     def set_lod(self,i):
         self.lod.setCurrentIndex(i)
@@ -523,9 +928,23 @@ class Workspace:
             self.console.show()
         else:
             self.console.setVisible(self.console.isHidden())
+    def fold_view_options(self, compact):
+        self.chrome.fold(compact)
+
+    def show_view_options(self):
+        area=self.screen().availableGeometry()
+        controls=self.view_controls
+        controls.resize(min(650, area.width()-16),controls.sizeHint().height())
+        pos=self.view_options.mapToGlobal(QPoint(self.view_options.width(),self.view_options.height()))
+        controls.move(max(area.left(),min(area.right(),pos.x())-controls.width()),
+                      max(area.top(),min(area.bottom()-controls.height(),pos.y())))
+        controls.show()
+
     def arrange_panels(self):
-        self.heading.setVisible(not self.narrow)
+        self.panel_heading.setVisible(not self.narrow)
         self.section_picker.setVisible(bool(self.narrow))
+        self.quick_rail.setVisible(bool(self.narrow) and not self.viewport_only)
+        self.quick_rail.select(self.nav.currentRow())
         self.section_picker.setCurrentIndex(self.nav.currentRow())
         self.left.setVisible(not self.narrow and not self.viewport_only)
         self.inspector.setVisible(not self.viewport_only)
@@ -536,6 +955,7 @@ class Workspace:
         self.arrange_panels()
         if self.narrow:
             self.inspector.hide()
+            self.quick_rail.select(len(SECTIONS))
             self.left.show()
         self.search.setFocus()
 
@@ -547,8 +967,8 @@ class Workspace:
     def restore_layout(self):
         self.viewport_only=False
         self.arrange_panels()
-        self.split.setSizes([216,940,348])
-        self.project_split.setSizes([365,240])
+        self.split.setSizes([254,960,390])
+        self.project_split.setSizes([440,304])
         self.vertical.setSizes([740,184])
         self.console.hide()
     def package_root(self):
@@ -557,19 +977,43 @@ class Workspace:
         return self.package_library()/item.data(Qt.UserRole)
     def package_details(self,*args):
         if not self.installed.currentItem():
-            self.package_info.setText("Select an installed package.")
+            self.package_facts.set_rows([])
+            self.package_info.setText("Select an installed vehicle.")
             return
+        self.package_facts.set_rows([])
+        self.package_info.clear()
         root=self.package_root()
         r=library.check_build(root)
         meta=r["identity"]
         size=sum(p.stat().st_size for p in root.iterdir() if p.is_file())
+        self.package_facts.set_rows((("Version",meta["version"]),("Author",meta["author"]),("License",meta["license"]),
+                                     ("Installed size",f"{size/1048576:.1f} MiB")))
         self.package_info.setText("\n".join([library.display_name(meta),r["modelId"],"0x"+r["modelHash"],
-            "Version "+meta["version"],meta["author"],meta["license"],"Local files verified • %.1f MiB"%(size/1048576),
-            "Build "+r["build"]+" • "+r["donor"],time.strftime("%Y-%m-%d %H:%M",time.localtime((root/"package.json").stat().st_mtime)),*r["files"].keys()]))
+            "Local files verified","Build    "+r["build"],"Donor    "+r["donor"],
+            time.strftime("%Y-%m-%d %H:%M",time.localtime((root/"package.json").stat().st_mtime)),*r["files"].keys()]))
+
+    def _status_layout(self,index):
+        for item in (self.stats,self.stats_divider):
+            item.setVisible(index==0 and self.width()>=900)
+        for item in (self.lod_label,self.lod_divider,self.lod):
+            item.setVisible(index==0)
+        self.profile_button.setVisible(index==0 and self.width()>=1120)
+
+    def _status_message(self, caption, detail, colour, symbol):
+        if self.status.text()!=caption:
+            self.status.setText(caption)
+        if self.status.toolTip()!=detail:
+            self.status.setToolTip(detail)
+            self.status_mark.setToolTip(detail)
+        key=colour+"-"+symbol
+        if key!=getattr(self,"_status_key",None):
+            self._status_key=key
+            self.status_mark.setPixmap(icon(symbol,COLORS[colour],size=16).pixmap(16,16))
 
     def update_status(self):
         if not self.p or self.stack.currentIndex()==1:
-            self.status.setText("Local workspace   ·   Drop a vehicle source or project to open")
+            message="Drop a vehicle or project here"
+            self._status_message(message,message,"accent","import")
             return
         try:
             self.sync()
@@ -577,18 +1021,44 @@ class Workspace:
         except (ValueError,TypeError):
             state=None
         changed=state is None or state!=self.saved
+        from donor_controls import caption
+        donor_text=caption(self.p)
+        if self.donor_profile.text()!=donor_text:
+            self.donor_profile.setText(donor_text)
         if getattr(self,"ready_snapshot",None) and state!=self.ready_snapshot:
             self.ready_snapshot=None
-            self.requirements.setText("Project changed. Recheck prerequisites.")
+            self.requirements.setText("")
+        if getattr(self,"import_snapshot",None) and state!=self.import_snapshot:
+            self.import_snapshot=None
+            self.import_health.setProperty('diagnosticState',None)
+            self.import_health.setText("Fit changed. Check again.")
+            self.import_health.setStyleSheet("")
         if state!=self.clean_state:self.validation="Unchecked"
         try:
             status="Installed" if (self.package_library()/self.p["model"]/"package.json").is_file() else "Local project"
         except (OSError,ValueError,KeyError,TypeError):
             status="Storage unavailable"
-        self.status.setText("    ·    ".join([self.p["model"],"Modified" if changed else "Saved",self.lod.currentText(),self.validation,status]))
-        self.build_state.setText("Project: "+self.validation+"   ·   "+status+
-                                 "\nCompile checks local prerequisites before geometry processing.")
-        self.status.setToolTip(self.status.text())
+        from import_feedback import LEVELS
+        level=self.import_health.property("diagnosticState")
+        saved="Modified" if changed else "Saved"
+        if status=="Storage unavailable":
+            label,colour,symbol=status,"error","warning"
+        elif level in LEVELS:
+            label,colour,symbol=LEVELS[level]
+            label=self.import_health.text() or label
+        else:
+            label,colour,symbol=status,("issue" if changed else "success"),("save" if changed else "check")
+        important=level in ("blocked","warning") or status=="Storage unavailable"
+        brief=label if important else ("Unsaved changes" if changed else "Saved")
+        details="\n".join([self.p["model"],saved,self.lod.currentText(),self.validation,status])
+        if level in LEVELS:details+="\n"+label
+        self._status_message(brief,details,colour,symbol)
+        # Keep the validation state visible where it helps the next action.
+        fields=(("Installation",status),("Checks",self.validation if self.validation!="Unchecked" else None))
+        self.build_state.set_rows(fields)
+        self.project_state.setText(status)
+        self.project_state.setVisible(status!="Local project")
+        self.project_state.setToolTip(details)
         if hasattr(self,"attachment_nodes"):
             with QSignalBlocker(self.tree):
                 for k,box in self.attachments.items():
@@ -620,15 +1090,18 @@ class Workspace:
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if hasattr(self, "install_action"):
-            compact=self.width()<960
+            compact=self.width()<1120
+            if hasattr(self,"section_picker"):
+                self.fold_view_options(compact)
             if hasattr(self,"section_picker") and self.narrow!=compact:
                 self.narrow=compact
                 self.arrange_panels()
-            self.profile_button.setVisible(not compact)
+            self.brand_label.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if self.width()>=870 else Qt.ToolButtonIconOnly)
+            if hasattr(self,"lod_label"):self._status_layout(self.stack.currentIndex())
             for action in self.tools.actions():
                 widget=self.tools.widgetForAction(action)
                 if isinstance(widget,QToolButton) and action.iconText() in (
-                    "Import vehicle","Launch Game"):
+                    "Import","Save","Launch Game"):
                     widget.setToolButtonStyle(Qt.ToolButtonIconOnly if compact else Qt.ToolButtonTextBesideIcon)
 
     def home(self):
@@ -642,7 +1115,7 @@ class Workspace:
         urls=event.mimeData().urls()
         if len(urls)==1 and urls[0].isLocalFile() and not self.proc and not getattr(self,"reading",False):
             path=Path(urls[0].toLocalFile())
-            if path.is_dir() or path.suffix.lower() in (".vehicle",".vadd",".glb",".gltf",".obj",".rar",".zip",".rpf"):
+            if path.is_dir() or path.suffix.lower() in (".vehicle",".vadd",".glb",".gltf",".obj",".rar",".zip",".7z",".rpf"):
                 event.acceptProposedAction()
 
     def dropEvent(self, event):
@@ -691,14 +1164,25 @@ class Workspace:
         return package_storage.installed(runners.directory(self.runner_key),checked=False)
 
     def runner_summary(self):
+        notice=getattr(self,"runner_notice",None)
+        def warn(message):
+            if notice is not None:
+                notice.setText(message)
+                notice.setVisible(bool(message))
         if not platform_support.IS_WINDOWS:
+            warn("Offline editing and compilation. Game launch requires Windows.")
             return "Offline editing and compilation. Game launch requires Windows."
         try:
             info=runners.inspect(self.runner_key, display=True)
             conflict=runners.target_conflict(self.runner_key,info)
+            from vehicle_runtime.runner_adapters import ORIGIN_WARNING
+            reason=conflict or info.get("error") or info.get("installation_issue")
+            warn("\n".join(str(s) for s in (reason, ORIGIN_WARNING if info.get("origin_unverified") else "") if s))
             return format_status(dict(info,error=conflict) if conflict else info)
         except (OSError,ValueError,KeyError) as exc:
-            return unavailable_status("No local runner configured" if isinstance(exc, FileNotFoundError) else str(exc))
+            reason="No local runner configured" if isinstance(exc, FileNotFoundError) else str(exc)
+            warn("" if isinstance(exc,FileNotFoundError) else reason)
+            return unavailable_status(reason)
 
     def runner_available(self):
         if platform_support.IS_WINDOWS:
@@ -718,6 +1202,8 @@ class Workspace:
             d.goto(SELECT)
         if browse:
             QTimer.singleShot(0,d.browse_folder)
+        elif not saved:
+            QTimer.singleShot(0,d.resume_changed_runner)
         if d.exec() and d.key:
             key=d.key
             import tempfile
@@ -731,7 +1217,7 @@ class Workspace:
             self.runner_key=key
             self.ready_snapshot=None
             self.prefs.setValue("setupCompleted",True)
-            self.requirements.setText("Runner changed. Check prerequisites again.")
+            self.requirements.setText("")
             self.runner_label.setText(self.runner_summary())
             self.landing.reload()
             self.refresh()
@@ -777,17 +1263,21 @@ class Workspace:
             from workspace_storage import redirect
             recent=self.prefs.value("recent",[],type=list)
             self.prefs.setValue("recent",[redirect(p,mappings) for p in recent])
-            if self.p and self.path and not self.path.exists():
+            if self.p and self.path:
                 moved=Path(redirect(str(self.path),mappings))
-                if moved.is_file():
+                if moved != self.path and moved.is_file():
                     self.path=moved
                     self.p["source"]=redirect(self.p["source"],mappings)
+                    self.source.setToolTip(self.p["source"])
+                    self.resource_path.setText(self.p["source"])
+                    self.resource_path.setCursorPosition(0)
+                    self.resource_path.setToolTip(self.p["source"])
                     if self.saved:
                         saved=json.loads(self.saved)
                         saved["source"]=redirect(saved["source"],mappings)
                         self.saved=json.dumps(saved,sort_keys=True)
         self.ready_snapshot=None
-        self.requirements.setText("Storage changed. Check prerequisites again.")
+        self.requirements.setText("")
         self.runner_label.setText(self.runner_summary())
         self.refresh()
         self.landing.reload()
@@ -811,196 +1301,13 @@ class Workspace:
         from first_launch import setup
         QTimer.singleShot(0,lambda:setup(self))
 
-    def settings_dialog(self):
-        d=QDialog(self)
-        d.setWindowTitle("Vehicle Forge settings")
-        area=self.screen().availableGeometry()
-        d.resize(min(640,area.width()-32),min(536,area.height()-48))
-        outer=QVBoxLayout(d)
-        outer.setContentsMargins(L,L,L,L)
-        tabs=QTabWidget()
-        outer.addWidget(tabs)
-        def category(title):
-            scroll=QScrollArea()
-            scroll.setWidgetResizable(True)
-            panel=QWidget()
-            scroll.setWidget(panel)
-            tabs.addTab(scroll,title)
-            form=QFormLayout(panel)
-            form.setContentsMargins(L,L,L,L)
-            form.setSpacing(M)
-            form.setRowWrapPolicy(QFormLayout.WrapLongRows)
-            return form
-        general=category("General")
-        runner=category("Runner")
-        layout=category("Workspace")
-        advanced=category("Diagnostics")
-        seconds=QSpinBox()
-        seconds.setRange(15,3600)
-        seconds.setValue(int(self.prefs.value("autosave",120)))
-        layout.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        general.addRow(text("Studio keeps recovery copies separately from saved projects."))
-        general.addRow("Recovery interval",seconds)
-        seconds.setSuffix(" s")
-        context=QCheckBox("Show editing guides for seats and wheels")
-        context.setChecked(self.prefs.value("contextGuides", True, type=bool))
-        general.addRow(context)
-        manual=QCheckBox("Review identity and donor on GLB / glTF import")
-        manual.setChecked(self.prefs.value("reviewImport",False,type=bool))
-        general.addRow(manual)
-        button(general,"Restore panel layout",self.restore_layout)
-        button(general,"Restore general defaults",lambda:(seconds.setValue(120),
-               context.setChecked(True), manual.setChecked(False)))
-        import workspace_storage
-        from project_library import location
-        try:
-            state = workspace_paths.state(HOME)
-            current = workspace_paths.location(HOME)
-            workspace_paths.root(HOME)
-            package_storage.builds(HOME)
-            unavailable = not location(HOME).is_dir() and location(HOME)!=HOME/"Projects"
-        except (OSError,ValueError,TypeError,KeyError):
-            from studio_recovery import selection
-            state=selection(HOME)
-            current=Path(state["locations"].get(state["active"],HOME))
-            unavailable=True
-        layout.addRow("Active workspace",text(str(current)))
-        if not unavailable:
-            from storage_review import show_review
-            review = button(layout, "Review storage…", lambda: show_review(d, HOME))
-            review.setObjectName("reviewStorage")
-            review.setEnabled(not self.proc)
-        reset=button(advanced,"Reset Studio configuration…",lambda:self.recovery_dialog(d))
-        reset.setObjectName("remove")
-        advanced.addRow(text("Review the scope before resetting. Your source models stay in place."))
-        if unavailable:
-            layout.addRow(text("Storage unavailable. Reconnect the drive, open a relocated workspace or reset Studio to restore AppData."))
-            tabs.setCurrentIndex(2)
-        if current == HOME and not unavailable:
-            layout.addRow("Projects",text(str(location(HOME))))
-            layout.addRow("Compiled packages",text(str(package_storage.location(HOME))))
-        folder = QComboBox()
-        folder.setObjectName("workspaceLocation")
-        folder.setMinimumContentsLength(18)
-        folder.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        layout.addRow("Workspace location", folder)
-        def select(path):
-            label = str(path)
-            if folder.findText(label)<0:
-                folder.addItem(label)
-            folder.setCurrentText(label)
-        for previous in [HOME,*state["locations"].values(),current]:
-            select(previous)
-        folder.setEditable(True)
-        folder.setInsertPolicy(QComboBox.NoInsert)
-        folder.setCompleter(None)
-        folder.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
-        controls=QHBoxLayout()
-        layout.addRow(controls)
-        def browse():
-            path=QFileDialog.getExistingDirectory(d,"Choose workspace folder",folder.currentText())
-            if path:select(Path(path))
-        def reveal():
-            try:open_path(package_storage.check_folder(Path(folder.currentText())))
-            except (OSError,ValueError) as exc:QMessageBox.warning(d,"Workspace",workspace_storage.message(exc))
-        button(controls,"Browse…",browse)
-        button(controls,"Open Workspace Folder",reveal)
-        button(controls,"Reset to Default",lambda:select(HOME))
-        note=text("")
-        layout.addRow(note)
-        summary=text(self.session_note or "Select a runner to install and launch vehicles.")
-        runner.addRow(summary)
-        profile_info=text("")
-        def populate_profiles():
-            summary.setText(self.library_error or self.session_note)
-            try:
-                labels=saved_runner_labels(self.runner_key)
-                profile_info.setText("\n".join(labels) or "No saved runners")
-            except (OSError,ValueError,KeyError,TypeError) as exc:
-                profile_info.setText(str(exc))
-        def configure_runner(browse=False,*,saved=False):
-            self.runner_dialog(browse,saved=saved)
-            populate_profiles()
-        button(runner,"Change runner…",lambda:configure_runner(True),True)
-        button(runner,"Use a saved runner…",lambda:configure_runner(saved=True))
-        button(runner,"Manage game files…",self.prepare_references)
-        runner.addRow("Saved runners",profile_info)
-        populate_profiles()
-        from support_report import preview
-        button(advanced,"Review support report…",lambda:preview(self))
-        button(advanced,"Runner details and repair…",configure_runner)
-        footer=QHBoxLayout()
-        outer.addLayout(footer)
-        footer.addStretch()
-        button(footer,"Close",d.reject)
-        save_button=button(footer,"Save settings",d.accept,True)
+    def settings_dialog(self,section="general"):
+        from studio_settings import show_settings
+        return show_settings(self,HOME,section)
 
-        def update():
-            target=Path(folder.currentText().strip())
-            folder.setToolTip(str(target))
-            try:
-                kind,_=workspace_storage.destination(HOME,target,state)
-                error=""
-            except (OSError,ValueError) as exc:
-                kind,error="invalid",workspace_storage.message(exc)
-            save_button.setEnabled(not error or target==current)
-            note.setText(error or ("Existing workspace. Save to open it without copying."
-                         if kind=="open" else "Save to copy your current data or start empty."))
-            note.setVisible(bool(error) or target!=current)
-        folder.currentTextChanged.connect(update)
-        update()
-        while d.exec():
-            try:
-                target = Path(folder.currentText().strip())
-                if target != current:
-                    if self.proc:raise ValueError("Finish the current job before switching workspaces.")
-                    kind,_=workspace_storage.destination(HOME,target,workspace_paths.state(HOME))
-                    mode=workspace_choice(self,target,kind=="open")
-                    if mode is None:
-                        return
-                    mappings=workspace_storage.activate(HOME,target,action=mode)
-                    self.refresh_storage(mappings)
-                    if mode=="move" and mappings:
-                        self.offer_workspace_cleanup(current,target,mappings)
-                else:
-                    self.landing.reload()
-            except (OSError,ValueError,KeyError,TypeError) as exc:
-                QMessageBox.warning(self,"Storage settings",workspace_storage.message(exc))
-                update()
-                continue
-            self.prefs.setValue("contextGuides",context.isChecked())
-            self.prefs.setValue("reviewImport",manual.isChecked())
-            if self.p:
-                self.overlay_preference=None
-                self.context_guides(self.nav.currentRow())
-            self.prefs.setValue("autosave",seconds.value())
-            self.backup.start(seconds.value()*1000)
-            break
     def offer_workspace_cleanup(self,prior,target,mappings):
-        import workspace_storage
-        try:
-            candidates=workspace_storage.cleanup_candidates(HOME,prior,target,mappings,editing=bool(self.p))
-        except (OSError,ValueError,KeyError) as exc:
-            QMessageBox.information(self,"Workspace copied", "The new workspace is active. Original files were retained.\n"+str(exc))
-            return
-        if not candidates:
-            return
-        size=sum(row[2] for row in candidates)
-        dialog=QMessageBox(self)
-        dialog.setWindowTitle("Remove obsolete workspace copies?")
-        dialog.setText(f"The new workspace is active. {len(candidates)} identical files remain in the previous workspace ({size/1024**2:,.1f} MiB).")
-        dialog.setInformativeText("Only the listed, verified copies can be removed. Existing runner installations, original game files and modified files are retained.")
-        dialog.setDetailedText("\n".join(str(row[0]) for row in candidates))
-        remove=dialog.addButton("Remove verified copies",QMessageBox.DestructiveRole)
-        keep=dialog.addButton("Keep originals",QMessageBox.RejectRole)
-        dialog.setDefaultButton(keep)
-        dialog.exec()
-        if dialog.clickedButton()==remove:
-            try:
-                removed,reclaimed,skipped=workspace_storage.remove_verified_copies(HOME,prior,target,candidates)
-                QMessageBox.information(self,"Workspace cleanup",f"Removed {removed} files ({reclaimed/1024**2:,.1f} MiB). {len(skipped)} changed or inaccessible files were kept.")
-            except (OSError,ValueError,KeyError) as exc:
-                QMessageBox.warning(self,"Workspace cleanup",str(exc))
+        from storage_review import review_previous
+        review_previous(self, HOME, prior, target, mappings, editing=bool(self.p))
 
     def guide(self):
         from quick_start import show
@@ -1023,21 +1330,30 @@ class Workspace:
         d=QDialog(self)
         d.setWindowTitle("Configure vehicle")
         layout=QVBoxLayout(d)
-        layout.addWidget(text("Select operations. Existing seats are retained. Wheel anchors require confirmation."))
+        layout.setContentsMargins(L,L,L,L)
+        layout.setSpacing(S)
         choices={}
-        for key,label in [("wheels","Detect and fit wheel anchors"),("seats","Estimate missing seats"),("lights","Detect light groups"),("brakes","Apply native brake profile"),("clean","Exclude optional donor visuals")]:
+        for key,label in [("wheels","Fit wheels"),("seats","Find missing seats"),("lights","Detect lights"),("brakes","Fit donor brakes"),("clean","Hide optional donor parts")]:
             if key=="clean" and self.p["template"]!="phoenix":continue
             box=QCheckBox(label)
             box.setChecked(key in ("seats","wheels","lights"))
             layout.addWidget(box)
             choices[key]=box
-        button(layout,"Run selected",d.accept,True)
+        bar=QDialogButtonBox(QDialogButtonBox.Apply|QDialogButtonBox.Cancel)
+        apply=bar.button(QDialogButtonBox.Apply)
+        apply.setObjectName("primary")
+        apply.clicked.connect(d.accept)
+        bar.rejected.connect(d.reject)
+        for box in choices.values():
+            box.toggled.connect(lambda _:apply.setEnabled(any(b.isChecked() for b in choices.values())))
+        layout.addWidget(bar)
         if not d.exec():return
-        start=self.log.blockCount()
         try:
-            self.configure_vehicle("all",{k for k,b in choices.items() if b.isChecked()})
-            verdict="Project validation passed"
+            notes=self.configure_vehicle("all",{k for k,b in choices.items() if b.isChecked()})
         except ValueError as exc:
-            verdict="Needs review: "+str(exc)
-        self.say(verdict)
-        QMessageBox.information(self,"Configuration results","\n".join(self.log.toPlainText().splitlines()[start:])+"\n\nUnsupported: independent physics, native wheel relocation, seat rotation. Review the fitted preview before building.")
+            self.say(str(exc),"warning")
+            self.activity.report("Check your model",details=str(exc),error=True,
+                                 recovery=lambda:self.navigate(Page.OVERVIEW),action="Review")
+        else:
+            self.say("Project inputs passed validation.")
+            if not notes:self.statusBar().showMessage("Vehicle settings checked",3500)

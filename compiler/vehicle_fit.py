@@ -6,8 +6,44 @@ NATIVE_BRAKE_SCALE = 0.4
 
 
 def uses_donor_rolling_parts(imported):
-    """Native rims or tyres need all four donor wheel records at startup."""
+    """Which visual wheel components remain native, independent of mount dimensions."""
     return not {"rims", "tyres"}.issubset(imported or ())
+
+
+def wheel_catalog_flags(row):
+    """Validate how a single, immutable package was linked."""
+    parts = row.get("importedWheelAssembly")
+    if "importedWheelAssembly" in row:
+        from wheel_assembly import validate_components
+        validate_components(parts)
+    donor = "donorWheelCatalog" in row
+    imported = "importedWheelMounts" in row
+    for key in ("donorWheelCatalog","importedWheelMounts"):
+        if key in row and (type(row[key]) is not int or row[key]!=1):
+            raise ValueError("Invalid wheel mount revision")
+    if donor and not uses_donor_rolling_parts(parts):
+        raise ValueError("Invalid donor wheel catalog")
+    if imported and uses_donor_rolling_parts(parts):
+        raise ValueError("Imported wheel mounts require both rims and tyres")
+    return donor,imported
+
+
+def session_mounts(entries):
+    """Restore missing dimensions without ever enabling replaced visual parts.
+
+    Old full imports have no retained sockets to rescale and can be upgraded
+    entirely in the private session. A legacy package with retained brakes
+    baked a fallback scale into its fragments. Keep its original pairing until
+    it is recompiled, rather than applying a second reduction.
+    """
+    result = set()
+    for row in entries:
+        _,imported = wheel_catalog_flags(row)
+        parts = row.get("importedWheelAssembly",())
+        if imported or (not uses_donor_rolling_parts(parts)
+                        and {"brakediscs","calipers"} <= set(parts)):
+            result.add(row["modelId"])
+    return result
 
 
 def catalog_fit(fit):
@@ -31,6 +67,17 @@ def fit_brakes(section, factor):
     return fit_leaf_scales(section, scales, optional={k for k in scales if k.startswith("brakedisc_guard_")})
 
 
+def brake_auxiliary(names, parents, i):
+    """Only a measured, terminal temporary brake socket can be isolated."""
+    attached=[index for index,parent in enumerate(parents) if parent==i]
+    if not attached:
+        return None
+    if (len(attached)!=1 or attached[0] in parents or not names[i].startswith("brakedisc_")
+            or names[attached[0]]!="temp"+names[i]):
+        raise ValueError(f"expected unscaled leaf {names[i]}")
+    return attached[0]
+
+
 def fit_leaf_scales(section, scales, *, optional=()):
     """Scale separate socket attachments, compensating the rigid mesh inverse bind."""
     buf=bytearray(section)
@@ -41,18 +88,34 @@ def fit_leaf_scales(section, scales, *, optional=()):
     sk=ptr(ptr(24)+24)
     bones,inv,local=[ptr(sk+i) for i in (40,48,56)]
     count=struct.unpack_from("<H",buf,sk+108)[0]
-    parents={struct.unpack_from("<H",buf,bones+i*80+70)[0] for i in range(count)}
+    parents=[struct.unpack_from("<H",buf,bones+i*80+70)[0] for i in range(count)]
+    names=[]
+    for j in range(count):
+        p=ptr(bones+j*80+48)
+        names.append(bytes(buf[p:p+128]).split(b"\0")[0].decode("ascii"))
     found=set()
     for i in range(count):
         a=bones+i*80
-        p=ptr(a+48)
-        name=bytes(buf[p:p+40]).split(b"\0")[0].decode("ascii")
+        name=names[i]
         if name not in scales:continue
         factor=scales[name]
         if not 0 < factor <= 1:raise ValueError(f"invalid scale for {name}")
-        if i in parents or name in found or struct.unpack_from("<3f",buf,a+32)!=(1.,1.,1.):
+        aux=brake_auxiliary(names,parents,i)
+        if name in found or struct.unpack_from("<3f",buf,a+32)!=(1.,1.,1.):
             raise ValueError(f"expected unscaled leaf {name}")
         found.add(name)
+        if aux is not None:
+            # Cancel this uniform scale on the auxiliary's local affine,
+            # including translation. Its world bind, inverse, cached world
+            # rotation, pivot and every physics anchor stay exactly where
+            # the title authored them. Skeleton lane 4 holds metadata.
+            aux_at=bones+aux*80
+            if (names[aux] in scales or struct.unpack_from("<3f",buf,aux_at+32)!=(1.,1.,1.)
+                    or struct.unpack_from("<3f",buf,aux_at+16)!=struct.unpack_from("<3f",buf,local+aux*64+48)):
+                raise ValueError("Invalid auxiliary brake socket")
+            for loc in (aux_at+16,aux_at+32,*(local+aux*64+j*16 for j in range(4))):
+                value=struct.unpack_from("<3f",buf,loc)
+                struct.pack_into("<3f",buf,loc,*(x/factor for x in value))
         struct.pack_into("<3f",buf,a+32,*([factor]*3))
         # Local basis scales about the joint. The inverse also scales translation.
         for start,n,m in ((local,3,factor),(inv,4,1/factor)):

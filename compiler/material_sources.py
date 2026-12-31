@@ -28,6 +28,12 @@ def store_materials(source, output, *, geometry=None):
 
 
 def image_bytes(source,doc,data,image):
+    from source_livery import PrintImage, render
+    if isinstance(image, PrintImage):
+        from io import BytesIO
+        result = BytesIO()
+        render(source,doc,data,image).save(result, format="PNG", compress_level=2)
+        return result.getvalue(), "png"
     if "bufferView" in image:
         view=entry(doc["bufferViews"],image["bufferView"])
         start, size = view.get("byteOffset", 0), view["byteLength"]

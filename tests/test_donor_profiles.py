@@ -280,7 +280,11 @@ class Profiles(unittest.TestCase):
         key=hi.hash32("deviant")
         src[14976]=key&127
         struct.pack_into("<II",src,14992,key,983)
-        struct.pack_into("<IIQ",src,16224,0x101,1056,0x50000000+14976)
+        struct.pack_into("<Q",src,56,0x50000000+16224)
+        struct.pack_into("<H",src,76,5)
+        for i,((kind,size),offset) in enumerate(zip(hi.SINGLE,(14976,16304,96,16872,16032))):
+            struct.pack_into("<IIQ",src,16224+16*i,kind,size,0x50000000+offset)
+        struct.pack_into("<Q",src,16312,hi.owner_id("deviant"))
         class Fake:
             def open(self,mode):
                 class Stream(io.BytesIO):

@@ -37,8 +37,11 @@ def prepare_installed(key):
         print("Local library only. Connect a runner before playing.")
         return
     build_events.stage("Preparing and checking game startup")
+    from startup_component import StartupCapacityError
     try:
         reference_host.prepare_startup(key, verify=True)
+    except StartupCapacityError as exc:
+        raise ValueError("Library saved. Startup capacity exceeded. "+str(exc)) from exc
     except Exception as exc:
         raise ValueError("Library saved. Game startup needs attention. Close the game and retry startup. "+str(exc)) from exc
     from vehicle_runtime.stock_player import LEGACY_LAYERED_SCOPE, LAYERED_NOTICE
@@ -94,6 +97,12 @@ def review_install(work, key, source, model, owner=None):
             print("VODKA Play is linked. The original executable is unchanged.")
         except (ValueError, KeyError, OSError, RuntimeError) as exc:
             print("Installed. Launcher link unavailable:", exc, "Use Launch Game in Studio.")
+    elif key != runners.REFERENCE and info.get("native_mod"):
+        from vehicle_runtime.runner_adapters import direct_title
+        if direct_title(info.get("profile_id")):
+            print("Experimental private player. Use Launch Game in Studio.")
+        else:
+            print("Use Play in the original launcher with mods enabled. Studio can stay closed.")
     elif key != runners.REFERENCE and info.get("original_vfs"):
         print("Use Launch Game or choose Save Play shortcut in Runner setup to play with Studio closed.")
     elif key != runners.REFERENCE and not link and (base/"multi-host.json").is_file():

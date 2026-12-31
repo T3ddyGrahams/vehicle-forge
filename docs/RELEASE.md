@@ -1,4 +1,8 @@
-# Vehicle Forge source Developer Preview
+# Vehicle Forge release channels
+
+See [Windows alpha packaging, signatures and update validation](STUDIO_UPDATES.md#maintainer-checklist-for-a-later-authorized-release) for the application package.
+
+## Earlier source Developer Preview
 
 [Quick Start](QUICK_START.md) · [Build inputs](BUILD.md) · [Compatibility](RUNNER_PROFILES.md) · [Play evidence](PERSISTENT_PLAY.md)
 
@@ -10,13 +14,15 @@ Vise Forge reads the startup file directly on these hosts. For the separate offi
 
 ### Vise Forge player distribution
 
-The separate `Vise-Forge-0.9.10-forge.1-windows-x64.zip` is Vise Forge 0.9.10-forge.1, with runtime files built at `71e2af129e82738acc163dd9048aef81bbaba84f` on official VISE tag `v0.9.10` (`331c34c436040ece900668ce9da5e3d89cd6210f`). The [packaging revision](https://github.com/zexrox/vise-forge/commit/e239b233e3d7f0d85e5419199649432b4f04841a) (`e239b233e3d7f0d85e5419199649432b4f04841a`) contains ten notice files. The four programs and two profiles match the gameplay build byte for byte. The [archive](https://github.com/zexrox/vise-forge/releases/download/v0.9.10-forge.1/Vise-Forge-0.9.10-forge.1-windows-x64.zip) is 4,747,669 bytes with SHA-256 `308d34d4ec398ffc3c9f7e6329fa7c4f1ac0998806594c7229296a4258e23680`. See the [archive and component checks](../vehicle_runtime/player.py).
+The alpha pairs with [Vise-Forge-0.9.10-forge.19-windows-x64.zip](https://github.com/zexrox/vise-forge/releases/download/v0.9.10-forge.19/Vise-Forge-0.9.10-forge.19-windows-x64.zip). Source [`e095cdb15b4b`](https://github.com/zexrox/vise-forge/commit/e095cdb15b4b722cb01e1b9a16bc6605bcbdaf64) integrates VISE v0.9.10. The archive is 5,005,867 bytes. SHA-256 `1aaffabb8506d8ac8dfda07679a91ff20fd149f358d4b8d99f424e8a1cf94d53`.
 
-1. Review the fork history, notices and redistribution rights for each input, including both title profiles, compiled data and third-party code. Keep the archive separate from the Vehicle Forge source ZIP. Never include approvals, original game files, local paths or diagnostic plugins.
-2. After explicit approval, make the reviewed fork source and the exact archive available under `zexrox/vise-forge` tag `v0.9.10-forge.1`. Recheck the public download and extracted files in a clean environment before updating the Vehicle Forge source repository. Use the public URL pinned in `player.py` with an empty download cache, without a local override. Verify the archive length and SHA-256, exact inventory, source and upstream revisions, all six component digests and all ten notice files. Rebuilt bytes require new pins and tests.
-3. For an update, issue a new version, pin the source, artifact and file digests together, and isolate the new profile and approval. Preserve existing working profiles. An unrecognized bundle must fail verification. [Recovery and offline use](GETTING_STARTED.md#offline-recovery) describe how to retry.
+The [runtime policy](../vehicle_runtime/player.py) pins the version, upstream revision, source commit, size, archive digest and component identities. The archive contains the proxy and mods entry points, core, menu, VFS and two profiles. Use a single entry point per installation. Preserve the manifest, notices and corresponding source. A source build can download the archive directly. The Windows ZIP includes those same bytes under Offline.
+
+Use a new archive version for changed bytes. Compare the public download with the approved pins before updating the companion application. Keep previous working profiles and separate trust decisions. See [offline recovery](GETTING_STARTED.md#offline-recovery).
 
 ### Local installation evidence
+
+Historical forge.1 results follow.
 
 The [native and Windows checks](ORIGINAL_RUNNERS.md#evidence-and-limits) used the source ZIP at `3a1a832708a079efb3e39f42da6eaac49d83b48c` (SHA-256 `e3796758f97abdbe861a57ffd22abb7c0e50ff58b2e781e4b881b56962d5f4dc`) before the notice and archive-pin update. The distribution test used the complete fork ZIP from a local folder. The local tests establish component behavior. Public acquisition is checked separately.
 

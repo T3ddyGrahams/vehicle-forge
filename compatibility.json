@@ -1,21 +1,27 @@
 {
   "product": "Vehicle Forge",
-  "version": "0.1.0-dev.1",
-  "companion": "0.1.0-dev.1",
-  "startupAbi": 1,
+  "version": "0.1.0-alpha.1",
+  "companion": "0.9.10-forge.19",
+  "startupAbi": 0,
   "localPackageSchema": 1,
   "handlingRevision": 2,
   "gameBuild": "1.0.2.1",
   "platform": "windows-x64",
   "runnerFamilies": [
-    "LARP City",
     "VODKA",
     "LARP More Better",
-    "PascalVODKA (experimental)"
+    "Darner",
+    "VODKA Continued",
+    "PascalVODKA",
+    "Suspect",
+    "Tequila",
+    "LARP City"
   ],
-  "nativeAcceptance": "pending",
-  "distribution": "unreleased-source-only",
-  "player": {
+  "nativeAcceptance": "profile-specific",
+  "distribution": "windows-x64-preview",
+  "optionalLegacyStartupAbi": 1,
+  "compatibilityEvidence": "README.md#supported-runners",
+  "legacyPlayer": {
     "provider": "letilav0/VISE",
     "version": "0.9.7",
     "profiles": [
@@ -24,5 +30,14 @@
     ],
     "policy": "vehicle_runtime/player.py",
     "diagnostics": "optional in separately approved profiles"
+  },
+  "player": {
+    "provider": "zexrox/vise-forge",
+    "version": "0.9.10-forge.19",
+    "policy": "vehicle_runtime/player.py",
+    "entryPoints": [
+      "VehicleForge.dll",
+      "xinput1_4.dll"
+    ]
   }
 }
