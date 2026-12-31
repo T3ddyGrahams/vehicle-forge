@@ -80,15 +80,27 @@ class Versions(unittest.TestCase):
 
     def test_docs(self):
         text=(r.ROOT/"README.md").read_text(encoding="utf8")
-        self.assertIn(maker.download(r.VERSION), text)
+
+        def check_badge(body, tag):
+            lines = body.splitlines()
+            start = lines.index("<!-- alpha-link -->")
+            self.assertTrue(lines[start+1].startswith("[![Download Latest Alpha]("))
+            self.assertTrue(lines[start+1].endswith(")]("+maker.download(tag)+")"))
+            self.assertEqual(lines[start+2], "<!-- /alpha-link -->")
+
+        check_badge(text, r.VERSION)
         for word in ("Download Latest Alpha", "Installation Guide", "Supported Runners", "Report a Bug",
                      "Discord", "Changelog"):
             self.assertIn(word, text[:2200])
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/"README.md"
-            path.write_text(text, encoding="utf8")
+            legacy = text.replace("<!-- alpha-link -->\n", "<!-- alpha-link -->").replace(
+                "\n<!-- /alpha-link -->", "<!-- /alpha-link -->")
+            path.write_text(legacy, encoding="utf8")
             maker.refresh_readme(path, "v0.1.0-alpha.10")
-            self.assertIn(maker.download("v0.1.0-alpha.10"), path.read_text(encoding="utf8"))
+            check_badge(path.read_text(encoding="utf8"), "v0.1.0-alpha.10")
+            maker.refresh_readme(path, r.VERSION)
+            self.assertEqual(path.read_text(encoding="utf8"), text)
 
 
 @unittest.skipUnless(os.name == "nt", "Windows installer and CryptoAPI")
