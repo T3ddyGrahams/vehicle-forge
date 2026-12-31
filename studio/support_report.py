@@ -39,7 +39,8 @@ def events(value, depth=0):
         line = str(value)[:4000].casefold()
         for token, label in EVENTS.items():
             if token in line:
-                area = next((name for name in AREAS if name in line), "")
+                # Prefer the operation in the message over category words in a later path.
+                area = min((name for name in AREAS if name in line), key=line.index, default="")
                 area = {"compil": "compilation"}.get(area, area)
                 yield label if label.startswith(area) else (area+" "+label).strip()
                 break

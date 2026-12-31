@@ -16,6 +16,11 @@ from vehicle_runtime import app_release
 
 
 class PrivateReport(unittest.TestCase):
+    def test_path_words_cannot_override_the_reported_operation(self):
+        for path in ("/home/runner/work/import/car.glb", r"C:\Users\RUNNER~1\Temp\car.glb"):
+            self.assertEqual(list(support_report.events("compilation failed "+path)),
+                             ["compilation operation failed"])
+
     def test_strict_projection(self):
         secrets = [r"C:\Users\Some Person\José\car.glb", "192.168.10.1", "Personal_车.ytd",
                    r"\\My-NAS\username", "someperson@example.test", "abcDEF.token9", "UNIT-21",
