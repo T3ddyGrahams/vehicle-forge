@@ -1,6 +1,8 @@
 import reference_data
 """Import checks. Rules receive an analysis, never mutate an asset or the donor."""
 from collections import Counter
+from inspect import signature
+import logging
 import re
 import numpy as np
 from project import effective_fit, LOCAL, load, plan, preflight
@@ -13,6 +15,9 @@ CHECKS = []
 
 def rule(key, category, condition, strategy, dependencies, structures, procedure):
     def register(check):
+        # The dispatcher always supplies exactly one Analysis. Helpers that
+        # require a completed plan must run inside the owning rule.
+        signature(check).bind(object())
         RULES[key] = dict(category=category, detection=condition, correction=strategy,
                           dependencies=dependencies, structures=structures, validation=procedure,
                           confidence="High for measured facts, medium for geometric estimates, low for name hints",
@@ -90,7 +95,7 @@ def fit(a):
     if a.scene.get("ground_planes"):
         a.issue("Info","Ground plane","Transparent ground quad excluded from vehicle dimensions","Check fitted preview against original.")
     if method:
-        estimated=any(w.get("anchor_only") for w in a.scene["wheels"].values())
+        estimated=any(w.get("anchor_only") and not w.get("source_joint") for w in a.scene["wheels"].values())
         a.issue("Warning" if estimated else "Info","Compatibility fallback applied" if estimated else "Automatically configured",
                 "Hub detection: "+method,"Check clearance and overlapping wheels in fitted preview." if estimated else "Verify wheel centers.","Low" if estimated else "High",page=5)
     if a.scene["seats"] and any("Estimated" in s.get("confidence","") for s in a.scene["seats"].values()):
@@ -99,7 +104,7 @@ def fit(a):
     a.data["orientation"]=a.p["config"]["orientation"]
     a.data["separate_wheel_roots"]=len({v["node"] for v in a.scene["wheels"].values()})
     if a.data["separate_wheel_roots"]==1 and len(a.scene["wheels"])==4:
-        a.issue("Info","Shared tire mesh","Four local anchors on one mesh","Native wheels required. Inspect fitted positions.","Medium",page=5)
+        a.issue("Info","Shared tire mesh","Four local anchors on one mesh","Check the reconstructed positions and source compatibility in Wheels.","Medium",page=5)
     if a.p["config"].get("wheel_meshes"):
         a.issue("Info","Native wheels",f"{len(a.p['config']['wheel_meshes'])} additional wheel-only mesh candidates","Check fitted preview against source.","Medium",page=5)
     a.data["profile"]=dict(template=a.p["template"],stock_physics=True,alternatives=[],
@@ -114,16 +119,24 @@ def fit(a):
     mounts=hub_positions(ref)
     d=dimensions(a.scene,mounts)
     a.data["fit"]=d
+    cfg=a.p["config"]
+    if "score" in d and set(cfg.get("wheels",{}))=={"lf","rf","lr","rr"}:
+        # Match the compiler's uniform or track-based placement for headroom.
+        from complex_drawable import scene_instances
+        placement=scene_instances(a.doc,cfg,ref,placement_only=True)
+        scale=np.diag(placement)[:3]
+        d.update(estimated_scale=float(scale[1]),
+                 estimated_dimensions=(scale*d["source_extent"]).tolist())
     if "score" not in d:
         a.issue("Warning","Wheel geometry","Four measurable hubs unavailable","Review manual anchors and orientation","Medium",page=5)
         return
     a.issue("Info",a.p["template"].title()+" · donor profile",
             f"Axle proportion fit {d['score']}/100 · wheelbase and tracks "+", ".join(f"{n:.4g}" for n in d["axles"]),
-            f"Estimated scale ×{d['estimated_scale']:.4g}. Check clearance. Collision and suspension inherited.","Medium",page=5)
+            f"Estimated scale ×{d['estimated_scale']:.4g}. Check fitted collision and native suspension clearance.","Medium",page=5)
     if d["scale_spread"]>1.12:
         a.issue("Warning","Proportions","Wheelbase and track scales differ by over 12%","Check body stretching in fitted preview","Medium",page=5)
     if a.scene["backwards"]:
-        a.issue("Warning","Direction","Component cues suggest reversed travel","Review forward axis before fitting","Low",page=5)
+        a.issue("Warning","Direction","Component cues suggest reversed travel","Review forward axis under Geometry and orientation before fitting","Low",page=1)
     for k,w in a.scene["wheels"].items():
         if "anchor" in w and np.linalg.norm(np.array(w["anchor"])-w["center"])>.15*w["radius"]:
             a.issue("Warning",k,"Anchor offset exceeds 15% of tire radius","Inspect wheel pivot","Medium",("anchor",k),5)
@@ -158,7 +171,7 @@ def clearance(a):
     a.issue("Info","Inherited collision · estimated",describe(delta) +
             (" Larger gaps than the stock vehicle at " + ", ".join(excess) + "." if excess else ""),
             "Check curb, obstacle and entry clearance in game. Source bounds include wheel geometry. "
-            "These boxes do not predict exact contact.","Medium",page=5)
+            "These boxes do not predict exact contact.","Medium",page=14)
 
 
 def profile_geometry(a, donor):
@@ -207,6 +220,17 @@ def donor_comparison(a):
     profile = a.data.get("profile")
     if profile is None or "axles" not in a.data.get("fit",{}):
         return
+    from donor_matching import reviewed
+    choice=reviewed(a.p) or {}
+    if isinstance(choice,dict) and choice.get("id")==a.p["template"] and "results" in choice:
+        from donor_profiles import requested_wheels
+        current=requested_wheels(a.p["config"])==choice.get("wheelMode")
+        profile["alternatives"]=[r["id"] for r in choice.get("alternatives",[])]
+        profile["lastFit"]=choice["results"]
+        a.issue("Info","Last measured donor fit",choice["summary"] if current else "Wheel source changed.",
+                "Compare donors to measure the current setup, review findings and inspect contact shapes.",
+                "Medium",page=6)
+        return
     matches, skipped = [], []
     for name in sorted(PINS):
         try:
@@ -223,11 +247,11 @@ def donor_comparison(a):
                 ("No clear geometric preference. " if tied else "") +
                 "Only axle spacing and selected joint availability were compared. "
                 "Check panel fit and handling before changing the donor. Current selection retained.",
-                "Medium",page=5)
+                "Medium",page=6)
     for row in skipped:
         if row["donor"] != a.p["template"] or "score" in a.data["fit"]:
             a.issue("Info",row["donor"]+" · comparison unavailable",row["reason"],
-                    "Prepare the profile to compare its geometry. The selected donor is unchanged.",page=5)
+                    "Prepare the profile to compare its geometry. The selected donor is unchanged.",page=6)
 
 
 @rule("scene.parts","Components","Token and transformed geometry search","Preview seats, preserve manual placements",
@@ -245,15 +269,15 @@ def parts(a):
                   seat_candidates=a.scene["seats"], identity=a.p.get("identityOrigins",{}))
     a.issue("Info","Components",", ".join(f"{k} {len(v)}" for k,v in labels.items()) or "No named groups",
             "Name hints only. Check resource hierarchy.","Low",page=3)
-    a.issue("Warning","Occupants",f"{len(a.scene['seats'])} estimated seats. Camera and exit paths unverified.",
-            "Review guides in Seats before enabling offsets.","Low",page=4)
+    a.issue("Info" if a.scene["seats"] else "Warning","Occupants",f"{len(a.scene['seats'])} seat guides. Camera and exit paths unverified.",
+            "Review guides in Interior before enabling offsets.","Low",page=4)
     if a.p["config"].get("seat_preview"):
         factor=a.data.get("fit",{}).get("estimated_scale")
         for side,seat in a.p["config"]["seat_preview"].items():
             if factor and (a.scene["bounds"][1][1]-seat["position"][1])*factor<.82:
                 a.issue("Warning",side,"Low estimated clearance above seat","Check headroom against the roof in the occupant editor.","Low",("anchor",side),4)
     if a.p["template"]=="phoenix" and not a.p["fit"].get("omit_visuals"):
-        a.issue("Warning","Donor","Optional donor parts retained","Review optional parts or use Auto Configure.",page=3)
+        a.issue("Warning","Donor","Optional donor parts retained","Review optional parts under Donor or use Auto Configure.",page=6)
     if any("skin" in n for n in nodes):
         a.issue("Error","Skin","Source skin deformation is not transferred","Review rest pose and skeleton.",page=6)
 
@@ -318,29 +342,78 @@ def geometry(a):
             f"{stats['partitioned']} large primitives. Inspect high, medium and base previews.",page=8)
 
 
+def texture_findings(a):
+    """Report each missing source once and keep every affected slot in local diagnostics."""
+    from gta5_surface import texture_usage, replacement_inputs
+    uses,constants,decoded=texture_usage(a.doc)
+    a.data["missingTextureUses"]=uses
+    reduced = replacement_inputs(a.doc, uses)
+    a.data["substituteInputs"] = reduced
+    a.data["constantDiffuseMaterials"]=sorted(constants)
+    if constants:
+        a.issue("Info","Diffuse colours",f"{len(constants)} materials use explicit source colour constants.",
+                "The dictionary reference remains in the detailed report. No brightness adjustment applied.",page=2)
+    for name,slots in sorted(uses.items()):
+        indices=sorted({i for group in slots.values() for i in group})
+        detail=f" · {len(indices)} material{'s' if len(indices)!=1 else ''}" if indices else ""
+        if name in decoded:
+            a.issue("Info","Texture dictionary",f"{name} · used the encoded colour",
+                    "An embedded image takes priority on reimport.",page=2)
+            continue
+        if name in reduced:
+            detail = " · ".join(sorted({entry["input"] for entry in reduced[name]}))
+            a.issue("Info","Material fallback",f"{name} unavailable · {detail}",
+                    "For the original detail, include the matching shared YTD beside the archive and refresh as a copy.",
+                    target=("material",indices[0]),page=2)
+            continue
+        a.issue("Warning","Texture dictionary","Missing map "+name+detail,
+                "Restore the matching source texture dictionaries and reimport. Runtime displays may have no static image.",
+                target=("material",indices[0]) if indices else None,page=2)
+    return constants
+
+
 @rule("material.pbr","Materials","Inspect source PBR and compiler classifications","Keep source factors and overrides",
       "Material plan","glTF PBR","Compare in daylight, shadow and motion")
 def materials(a):
     rows=plan(a.doc,a.p["config"]["material_overrides"])
     from vehicle_lighting import legacy_gta5_lighting
     if legacy_gta5_lighting(a.doc):
-        a.issue("Warning","Lighting", "GTA V source light IDs are missing", "Reimport the original mod to recover source colors and lamp functions.",page=2)
+        a.issue("Warning","Lighting", "GTA V source light IDs are missing", "Reimport the original mod to recover source colors and lamp functions.",page=11)
     if any(row["role"]=="light" or "baseColorTexture" in row["textures"] for row in rows):
-        from light_assignments import resolve_auto
-        from native_materials import front_variants
+        from light_assignments import analyze_emitters
+        from lamp_preview import surface_plan
         from pathlib import Path
         cfg=a.p["config"]
-        lamps,_,white,regions=resolve_auto(Path(a.p["source"]),a.doc,a.blob,cfg,rows)
-        preview=dict(automotive=list(rows), materials=list(a.doc["materials"]))
-        variants=front_variants(preview,regions,cfg["material_overrides"],white.copy())
-        for node,prim in variants:
-            mesh=a.doc["nodes"][node]["mesh"]
-            i=a.doc["meshes"][mesh]["primitives"][prim]["material"]
-            note="Separate front LED material; neutral highlights only"
-            if note not in rows[i]["notes"]:
-                rows[i]["notes"].append(note)
-        for i in white:
-            rows[i]["notes"].append("Front LED candidate; only neutral emission maps receive color correction")
+        data=analyze_emitters(Path(a.p["source"]),a.doc,a.blob,cfg,rows,
+                              source_doc=getattr(a,"source_doc",None))
+        lamps=data["lamps"]
+        appearance,slots=surface_plan(a.doc,cfg,rows,data)
+        a.lights=data,appearance,slots
+        review={}
+        covers=[]
+        for key,lamp in lamps.items():
+            if lamp["role"]!="review":
+                continue
+            i=lamp["material"]
+            if i>=0 and rows[i]["role"]=="glass":
+                covers.append(key)
+                continue
+            if key in data["edits"] and data["edits"][key][3]["role"] in ("tail","ignore"):
+                continue
+            review.setdefault((key.rsplit(":",1)[0],i,lamp["label"]),[]).append(key)
+        a.data["lightReview"]=[keys for keys in review.values()]
+        a.data["lampCovers"]=covers
+        for (pair,i,label),keys in review.items():
+            a.issue("Warning","Lighting",f"{pair} · {len(keys)} unresolved region(s) on {label}",
+                    "Inspect the highlighted area. Assign a light only if this surface emits light.",
+                    "Low",("material",i),11)
+            a.rows[-1]["surface"] = pair
+        if covers:
+            a.issue("Info","Lighting",f"{len(covers)} transparent cover regions separated from emitters.",
+                    "Inspect the lights behind the covers in Lighting.",page=11)
+        if data["leds"] or data["white"]:
+            a.issue("Info","Lighting",f"Automatic front LED analysis · {len(data['leds'])} regions, {len(data['white'])} neutral material candidates.",
+                    "Only neutral highlights qualify for colour correction. Check the preview.",page=11)
     images=a.doc.get("images",[])
     a.data["source_pbr"]=[{k:m[k] for k in ("name","pbrMetallicRoughness","doubleSided","alphaMode","alphaCutoff","emissiveFactor","extensions","normalTexture","emissiveTexture","occlusionTexture") if k in m} for m in a.doc["materials"]]
     a.data.update(images=len(images),external_images=sum("uri" in i and not i["uri"].startswith("data:") for i in images),
@@ -349,31 +422,263 @@ def materials(a):
     for i,t in enumerate(a.doc.get("textures",[])):
         if not 0<=t.get("source",-1)<len(images):
             a.issue("Blocking",f"Texture {i}","Missing standard image source","Export a PNG or JPEG fallback.",page=2)
+    # A missing name is a hint, never a reason to synthesize or delete a surface.
+    plates=re.compile(r"(?:^|[^a-z])(?:(?:license|licence|number|reg|vehicle)[ _.-]*)?plate(?:s|[0-9]+)?(?:$|[^a-z])",re.I)
+    plate_ids=set()
+    for node in a.doc.get("nodes",[]):
+        mesh_id=node.get("mesh")
+        if mesh_id is None:
+            continue
+        mesh=a.doc["meshes"][mesh_id]
+        owner=any(plates.search(o.get("name","")) for o in (node,mesh))
+        for primitive in mesh.get("primitives",[]):
+            i=primitive.get("material")
+            if i is not None and 0<=i<len(rows) and (owner or plates.search(rows[i]["name"])):
+                plate_ids.add(i)
+    a.data["plateMaterials"]=sorted(plate_ids)
+    if not plate_ids:
+        a.issue("Warning","Number plates","No separate number plate identified by name.",
+                "Check both bumpers and shared textures. Plate graphics may be baked into the body.","Low",page=2)
+    constants=texture_findings(a)
+    from gta5_paint import paint_variations
+    palette=paint_variations(a.doc) if a.doc.get("asset",{}).get("generator")=="Vehicle Forge" else {}
     for i,(r,m) in enumerate(zip(rows,a.doc["materials"])):
         from complex_drawable import compatible_samplers
         _,fallback=compatible_samplers(m,r)
         notes=list(r["notes"])+fallback
+        spec=m.get("_gtaSurface",{}).get("missingSpecular")
+        if spec:
+            notes=[note for note in notes if note!="Missing source specular texture "+spec]
         pbr=m.get("pbrMetallicRoughness",{})
         for group in (m,pbr):
             for key,ref in group.items():
                 if key.endswith("Texture") and isinstance(ref,dict) and not 0<=ref.get("index",-1)<len(a.doc.get("textures",[])):
                     a.issue("Blocking",r["name"],"Invalid "+key+" index","Reconnect source image.",target=("material",i),page=2)
-        if max(pbr.get("baseColorFactor",[1]*4)[:3])<.003:notes.append("near-black base factor")
+        mode=m.get("alphaMode","OPAQUE")
+        base=pbr.get("baseColorFactor",[1]*4)
+        if len(base)==4 and (mode=="BLEND" and base[3]<=0 or mode=="MASK" and base[3]<m.get("alphaCutoff",.5)):
+            a.issue("Warning","Number plate" if i in plate_ids else r["name"],
+                    "Source alpha hides this surface, even with an opaque texture.",
+                    "Check transparency and layer visibility. Keep intentional hidden surfaces.",
+                    target=("material",i),page=2)
+        if i not in constants and max(base[:3])<.003:
+            paint=r.get("sourcePaint")
+            channel=paint.get("channel") if isinstance(paint,dict) else None
+            if type(channel) is int and any(base[:3]==row.get(str(channel)) for row in palette.values()):
+                a.data.setdefault("darkSourcePaint",[]).append(i)
+            else:
+                notes.append("near-black base factor")
         if m.get("alphaMode","OPAQUE") not in ("OPAQUE","BLEND","MASK"):notes.append("unknown alpha mode")
         if pbr.get("metallicFactor",1)>.9 and pbr.get("roughnessFactor",1)<.05:notes.append("mirror-like finish")
-        if notes:a.issue("Warning",r["name"]," · ".join(notes),"Review material and reflections.","Medium",("material",i),2)
+        # Keep approximations in the report without conflating them with
+        # damaged assets. Unknown and mixed warnings still require review.
+        from surface_response import NATIVE_APPROXIMATIONS
+        if notes and set(notes) <= NATIVE_APPROXIMATIONS:
+            a.issue("Info","Native material limits"," · ".join(notes),
+                    "Compare the compiled finish with the preview. The source remains editable.",
+                    "High",("material",i),2)
+        elif notes:
+            a.issue("Warning",r["name"]," · ".join(notes),"Review material and reflections.","Medium",("material",i),2)
 
 
-def analyze(p,doc,blob):
+
+def readiness(rows):
+    """Report blockers and recommendations without claiming native validation."""
+    counts=Counter(i["severity"] for i in rows)
+    blocked=counts["Blocking"]+counts["Error"]
+    if blocked:
+        return "blocked",f"Action required ({blocked})", "#ff748b"
+    if counts["Warning"]:
+        return "review",f"Review recommended ({counts['Warning']})", "#f3c06b"
+    return "ready","Ready to compile", "#7edbcf"
+
+
+def verified_beams(records, positions):
+    """Only an imported, matched low beam can supply the missing high-beam origin."""
+    matched=[]
+    for name,_,link,source in records.values():
+        if source!="Shared low beam" or link not in records:
+            continue
+        low,_,_,origin=records[link]
+        if (origin in ("Imported joint","Detected geometry") and low.startswith("headlight_")
+                and name=="headlight_hi_"+low.removeprefix("headlight_")
+                and name in positions and low in positions
+                and np.array_equal(positions[low],positions[name])):
+            matched.append(name)
+    return sorted(matched)
+
+
+def beam_layout(a,ref,data,selected,switches):
+    """Check the final projected positions, including any manual displacement."""
+    from complex_drawable import scene_instances
+    from emitter_layout import layout,compile_layout
+    cfg=a.p["config"]
+    for pair,_,ids,item in data["edits"].values():
+        if item["role"]=="ignore":
+            for vertex in ids:
+                selected.get(pair,{}).pop(vertex,None)
+    placement=np.asarray(scene_instances(a.doc,cfg,ref,placement_only=True))
+    records=layout(a.doc,cfg,data["lamps"],data["regions"],selected,ref["drawable"]["skeleton"],
+                   placement,data["bounds"],emitters=data["all_emitters"],switches=switches)
+    positions,_,_=compile_layout(records,cfg,placement,data["lamps"])
+    from vehicle_lighting import single_optics
+    a.data["sharedHighBeams"]=verified_beams(records,positions)
+    a.data["singleHeadlightOptics"]=single_optics(data["lamps"],switches,records)
+
+
+def check_rear_switches(a, lamps, switches):
+    """A combined source candidate can still fail on the selected rig."""
+    from lamp_preview import combined_turn, switched_rear_side
+    expected = {combined_turn(lamp) for lamp in lamps.values()} - {""}
+    if not expected or switches is None:
+        return
+    available = {switched_rear_side(item) for item in switches.values()}
+    for side in sorted(expected-available):
+        a.issue("Warning", "Lighting", f"No confirmed {side} rear indicator on the selected vehicle.",
+                "The source shares its brake light. Check the rear light contacts or compare donors.",
+                "Medium", page=11)
+
+
+@rule("motion.bindings","Components","Run the native fit planners before writing resources",
+      "Review unmatched joints and component ownership in the fitted model","Prepared native reference",
+      "Component parents, collision guides and deformation cells","Exercise controls, travel, doors and glass in game")
+def bindings(a):
+    if not getattr(a,"selected_path",None) or not a.data.get("materials"):
+        return
+    from reference_fragment import ReferenceFragment
+    from deformation_lattice import DamageMap
+    import articulation, occupant_pipeline
+    config=a.p["config"]
+    donor=a.p["template"]
+    ref=a.selected_reference
+    if config.get("wheels") and config.get("wheel_source","imported")=="imported":
+        import wheel_fit
+        try:
+            checked=wheel_fit.resolve(a.doc,a.blob,config,donor,ref)
+        except (ValueError,OSError) as exc:
+            a.issue("Blocking","Wheel assembly",str(exc),"Review the four roots and brakes or choose donor wheels.",page=5)
+        else:
+            a.data["importedComponents"]=sorted(checked.components)
+            a.issue("Info","Wheel assembly","Imported "+", ".join(sorted(checked.components)),
+                    "Other compatible wheel parts stay native. Check clearance at full steering lock.",page=5)
+    try:
+        cabin=occupant_pipeline.prepare(a.doc,a.blob,config,ref,a.p.get("model"))
+    except ValueError as exc:
+        a.issue("Blocking","Cabin",str(exc),"Check seat, driver side and steering overrides.",page=4)
+    else:
+        info=cabin["diagnostics"]
+        a.data["cabin"]=dict(seats=sorted(cabin["offsets"]),steering=bool(cabin["primitives"]),
+                             grip=info.get("steeringGrip"))
+        for note in info["warnings"]:
+            a.issue("Warning","Cabin",note,"Check headroom, pedal reach and the steering plane.",page=4)
+    try:
+        damage=DamageMap.from_stock(donor)
+        rig=articulation.plan(a.doc,a.blob,config,ref,ReferenceFragment(a.selected_path),
+                              a.data["materials"],damage)
+    except ValueError as exc:
+        a.issue("Blocking","Moving parts",str(exc),"Review component roots, hinges and collision guides.",page=3)
+        return
+    if rig is None:
+        a.issue("Warning","Moving parts","The selected settings retain the legacy panel setup.",
+                "Check donor glass, damage and openings against the model.",page=3)
+        return
+    if getattr(a,"lights",None):
+        from lamp_preview import switch_plan
+        from vehicle_lighting import bindings as select
+        data,appearance,slots=a.lights
+        selected=select(data["lamps"],a.data["materials"],ref["drawable"]["skeleton"],data["regions"])
+        sections={}
+        switches=switch_plan(a.doc,config,donor,ref,data,selected,appearance,slots,rig,damage,
+                             sections=sections)
+        a.data["lampSwitches"]=switches
+        check_rear_switches(a,data["lamps"],switches)
+        beam_layout(a,ref,data,selected,switches)
+        for key,decision in switches.items():
+            if decision["mode"]=="unlit":
+                # A continuous source can span a fixed wing and a moving lid.
+                # The generated section key need not exist in the source scan.
+                lamp,_=sections[key]
+                name=decision.get("requested") or decision["role"]
+                a.issue("Warning","Lighting",f"{name} ({key}) has no compatible switch on its moving part.",
+                        "The lens stays on its panel. Check the panel assignment and compare donors.",
+                        target=("material",lamp["material"]),page=11)
+    a.data["movingParts"]=rig.details
+    for note in rig.warnings:
+        a.issue("Warning","Moving parts",note,
+                "Review components, window centres and damage regions.",page=3)
+    panes=[k for k in rig.details if k.startswith(("window_", "windscreen"))]
+    if not panes and any(m["role"]=="glass" for m in a.data["materials"]):
+        a.issue("Warning","Glass","No moving window assignment confirmed.",
+                "Review the pane roots. A glass material alone does not establish breakage.","Medium",page=13)
+    count=sum(1 for part in rig.details.values() if part.get("primitives"))
+    a.issue("Info","Native parts",f"{count} groups fitted, including {len(panes)} window groups",
+            "Check movement, collision and deformation in game.",page=3)
+
+
+def _failure(a, exc, *, page=None):
+    """Distinguish rejected input from a broken check. Both block the build."""
+    from concurrent.futures import CancelledError
+    if isinstance(exc, (CancelledError, MemoryError)):
+        raise exc
+    if isinstance(exc, (ValueError, OSError, np.linalg.LinAlgError)):
+        if page is None:
+            page = {"fit.axes": 5, "fit.clearance": 14, "fit.profiles": 6,
+                    "scene.parts": 3, "material.pbr": 2, "motion.bindings": 3}.get(a.key, 1)
+        if isinstance(exc, OSError) or "reference" in str(exc).casefold():
+            page = 9
+        a.issue("Blocking", RULES[a.key]["category"], str(exc) or type(exc).__name__,
+                "Check the reported file and local setup." if page == 9 else
+                "Review the reported values in the linked editor.", page=page)
+        return
+    import traceback
+    from project import HOME, workspace_paths
+    logging.getLogger(__name__).exception("Studio validation failed in %s", a.key)
+    try:
+        with (workspace_paths.root(HOME)/"error.log").open("a", encoding="utf8") as log:
+            print("Validation", a.key, file=log)
+            traceback.print_exception(exc, file=log)
+    except (OSError, ValueError):
+        pass  # The console still receives the traceback if storage is offline.
+    a.issue("Blocking", "Studio error", f"An internal check failed ({a.key}).",
+            "Save your project and report this check with the local error log. No source edits are required.",
+            page=None)
+    a.rows[-1]["internal"] = True
+
+
+def analyze(p,doc,blob,*,source_doc=None):
     a=Analysis(p,doc,blob)
+    a.source_doc=source_doc
     for a.key,check in CHECKS:
         try:check(a)
-        except (ValueError,TypeError,KeyError,IndexError,StopIteration,OSError) as exc:
-            a.issue("Blocking",a.key,str(exc) or type(exc).__name__,"Review source and local profile dependencies.")
+        except Exception as exc:
+            _failure(a, exc)
+    if getattr(a,"lights",None) and "materials" in a.data:
+        from vehicle_lighting import diagnostics as lamp_diagnostics
+        a.key="material.pbr"
+        data=a.lights[0]
+        shared=a.data.get("sharedHighBeams",[])
+        single=a.data.get("singleHeadlightOptics",{})
+        if single:
+            a.issue("Info","Lighting","One headlight pair. No independent high-beam sockets on this rig.",
+                    "High beam uses the same lenses in preview. Check native switching in game.",page=11)
+        if shared:
+            a.issue("Info","Lighting",", ".join(shared)+" share the imported low beam positions.",
+                    "Check high beam switching in game.",page=11)
+        try:
+            notes=lamp_diagnostics(data["lamps"],rows=a.data["materials"],regions=data["regions"],shared_beams=shared+list(single.values()))
+        except Exception as exc:
+            _failure(a, exc, page=11)
+        else:
+            for note in notes[1:-1]:
+                if not note.startswith("Daytime switching"):
+                    a.issue("Warning","Lighting",note,"Check matching functions and source positions in Lighting.","Medium",page=11)
+    a.key="fit.axes"
     try:
         _,_,messages=preflight(p,source_only=True)
         if messages:a.issue("Info","Automatic recovery"," · ".join(messages),"Apply Auto Repair All to update the project.",page=5)
     except (ValueError,OSError) as exc:
-        a.issue("Blocking","Project",str(exc),"Resolve before compilation.",page=9)
+        a.issue("Blocking","Project",str(exc),"Resolve before compilation.",page=0)
+    except Exception as exc:
+        _failure(a, exc)
     native=dict.fromkeys("registration spawn entry exit driving steering wheel_rotation suspension reflections lods donor_clearance display_name".split(),"untested")
     return dict(schema=1,model=p["model"],measurements=a.data,issues=a.rows,native=native)

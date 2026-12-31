@@ -55,12 +55,60 @@ def shared_beam_targets(positions, lamps, bones):
 
 def translate(fragment, bones, positions):
     from joint_pose import translate as translate_joints
-    # Schafter3 nests the right indicator under the high beam.
+    # A front indicator can share its parent with the headlamp cover while
+    # retaining its own absolute placement. Do not infer this for unknown parts.
     def lamp_child(parent, child):
         return child == parent + "_glass" or (
-            (parent, child) == ("headlight_hi_r", "indicator_rf") and child in positions
+            parent.startswith("headlight_") and child in positions and
+            child == "indicator_" + parent.rsplit("_", 1)[-1] + "f"
         )
     translate_joints(fragment, bones, positions, allow_child=lamp_child)
+
+
+def verify_lamp_pose(fragment, bones, positions, owners, aims):
+    """Read back native joint frames. This does not measure rendered beam output."""
+    from native_preflight import verify_pose
+    from vehicle_scene import affine
+    if not positions:
+        return {}
+    f = fragment
+    sk = f.ptr(f.draw + 24)
+    descriptors = f.ptr(sk + 40)
+    count, = struct.unpack_from("<H", f.v, sk + 108)
+    if count != len(bones):
+        raise ValueError("Lamp skeleton differs from the donor")
+    parents = [struct.unpack_from("<H", f.v, descriptors + 80*i + 70)[0] for i in range(count)]
+    local, inverse = (np.frombuffer(f.v, "<f4", count*16, f.ptr(sk + field)).reshape(count,4,4)[:,:,:3]
+                      for field in (56,48))
+    world = verify_pose(parents, local, inverse)
+    cache = f.ptr(f.ptr(160)+32) if struct.unpack_from("<Q",f.v,160)[0] else None
+    result = {}
+    for bone in bones:
+        name, i = bone["name"], bone["index"]
+        if name not in positions:
+            continue
+        if parents[i] != bone["parent"] or not np.allclose(world[i,3,:3], positions[name], atol=2e-5):
+            raise ValueError(f"{name}: compiled lamp placement differs from the target")
+        key = owners[name]
+        entry = result[name] = dict(owner=key, position=world[i,3,:3].tolist())
+        if name.startswith("headlight_"):
+            entry["forward"] = world[i,1,:3].tolist()
+            if key in aims and not np.allclose(world[i,:3,:3],beam_rotation(*aims[key])[0],atol=2e-5):
+                raise ValueError(f"{name}: compiled lamp direction differs from the target")
+        if aims:
+            offset = descriptors+80*i
+            def pose(at):
+                q = struct.unpack_from("<4f",f.v,at)
+                return np.asarray(affine({"rotation":q}))[:3,:3].T
+            if (not np.allclose(pose(offset), local[i,:3], atol=2e-5) or
+                    not np.allclose(struct.unpack_from("<3f",f.v,offset+16), local[i,3], atol=2e-5)):
+                raise ValueError(f"{name}: lamp descriptor differs from the local bind")
+            if cache is not None:
+                at = cache + 48*i
+                if (not np.allclose(pose(at+32), world[i,:3,:3], atol=2e-5) or
+                        not np.allclose(struct.unpack_from("<3f",f.v,at+16), world[i,3,:3], atol=2e-5)):
+                    raise ValueError(f"{name}: lamp cache differs from the world bind")
+    return result
 
 
 def beam_rotation(yaw, pitch):
@@ -111,6 +159,19 @@ def aim_headlights(fragment, bones, positions, owners, overrides):
                     np.allclose(mat[:3,:3],np.eye(3),atol=1e-5) and
                     np.allclose(struct.unpack_from("<4f",f.v,descriptors+80*j),[0,0,0,1],atol=1e-5)):
                 raise ValueError(f"Unsupported rotated lamp bind pose for {name}. Disable manual headlamp aim.")
+            if j != i and child["name"] in positions:
+                # The child has its own absolute target. Translate already put
+                # its inverse bind and its entire subtree in the right place.
+                # Counter-rotate its local pose to keep both there when the
+                # parent turns. Preserve the native tags in the fourth column.
+                from joint_pose import rotation_quaternion
+                offset = (np.asarray(positions[child["name"]]) - positions[name]) @ rotation.T
+                struct.pack_into("<4f", f.v, descriptors+80*j, *rotation_quaternion(rotation.T))
+                struct.pack_into("<3f", f.v, descriptors+80*j+16, *offset)
+                for k, row in enumerate(rotation.T):
+                    struct.pack_into("<3f", f.v, base+16*k, *row)
+                struct.pack_into("<3f", f.v, base+48, *offset)
+                continue
             mat[3,:3] = (mat[3,:3]-b["pivot"]) @ rotation + positions[name]
             mat[:3,:3] = rotation
             inv = np.linalg.inv(mat)

@@ -1,10 +1,12 @@
 """Activate a complete managed workspace with a single settings-file replacement."""
+import hashlib
 import json
 from pathlib import Path
 import re
 import shutil
 import tempfile
 import uuid
+from typing import NamedTuple
 
 import project_library
 from vehicle_runtime.package_storage import scan, copy_verified
@@ -64,6 +66,15 @@ def inventory(home):
         for archive in downloads.glob("*.whl"):
             if archive.is_file():
                 yield archive, archive.relative_to(current)
+    photos = current / "Studio" / "Environments"
+    if photos.is_dir():
+        from environment_library import PHOTOS
+        packages.check_folder(photos)
+        for probe in PHOTOS.values():
+            path = photos / probe.filename
+            packages.ordinary_path(path, missing=True)
+            if path.is_file() and path.stat().st_nlink == 1 and probe.matches(path):
+                yield path, path.relative_to(current)
     bases = [home]
     if (home/"Runners").is_dir():
         bases.extend(p/"VehicleForge" for p in (home/"Runners").iterdir()
@@ -103,7 +114,14 @@ def inventory(home):
                 continue
             if entry.name.startswith(".") or not (entry/"package.json").is_file():
                 raise ValueError("Resolve pending backups or incomplete installed packages before migration.")
-        yield store, Path("Builds")/STORE/packages.profile(base)[1]
+        key = packages.profile(base)[1]
+        yield store, Path("Builds")/STORE/key
+        # These two indexes are derived from the verified store. They are never
+        # launch configuration, session permissions or private runner settings.
+        for name in ("catalog.json", "addons.tsv"):
+            index = packages.runtime_data(base)/name
+            if index.is_file():
+                yield index, Path("RunnerSessions")/key/"VehicleForge"/name
 
 
 def _check_history(folder):
@@ -170,7 +188,8 @@ def snapshot(home, target, key):
             if dest in files:
                 raise ValueError("Conflicting workspace entry: " + str(dest))
             files[dest] = (path, info)
-    return files, mappings
+    from workspace_cleanup import Migration
+    return files, Migration(mappings, files)
 
 
 def cleanup_idle(home):
@@ -181,7 +200,7 @@ def cleanup_idle(home):
             raise ValueError("Checking configured game processes before cleanup requires Windows.")
         return
     from vehicle_runtime.reference_host import idle
-    processes={"vodka.exe","larp.exe","game_scarlett_master.exe"}
+    processes={"vodka.exe","larp.exe","darner.exe","game_scarlett_master.exe"}
     for path in bindings:
         processes.add(load(path)["process"])
     for process in processes:
@@ -208,62 +227,109 @@ def protected_game_paths(home):
     return protected
 
 
-def cleanup_candidates(home, prior, target, mappings, *, editing=False):
-    """Offer only byte-identical copies from the completed migration, not whole folders."""
-    if paths.root(home)!=target or prior==target:
-        return []
-    cleanup_idle(home)
-    protected=protected_game_paths(home)
-    candidates=[]
-    for source,destination in mappings:
-        if not source.is_relative_to(prior) or not destination.is_relative_to(target):
+class ReviewLocation(NamedTuple):
+    """A configured path for display, never proof of ownership or permission to delete."""
+    kind: str
+    profile: str
+    path: Path | None
+
+
+def review_locations(home, root):
+    """Read declarations only. Do not inspect a selected runner, mods or game folder."""
+    from game_resources import read
+
+    def available(path):
+        try:
+            packages.ordinary_path(path)
+        except FileNotFoundError:
+            return False
+        return True
+
+    def metadata(path):
+        if not available(path):
+            return {}
+        if not path.is_file() or path.stat().st_size > 1024**2:
+            raise ValueError(f"Check the local runner configuration at {path}.")
+        data = load(path)
+        if not isinstance(data, dict):
+            raise ValueError(f"Check the local runner configuration at {path}.")
+        return data
+
+    places = []
+
+    def add(kind, label, value, *, parent=False):
+        if not value:
+            return
+        if not isinstance(value, str) or not Path(value).is_absolute() or ".." in Path(value).parts:
+            raise ValueError(f"Check the configured {kind} path for {label}.")
+        path = Path(value)
+        # A standalone executable beside the workspace does not identify its
+        # whole parent volume as an installation. Explicit folders still win.
+        if parent and path.parent not in root.parents:
+            path = path.parent
+        item = ReviewLocation(kind, label, path)
+        if item not in places:
+            places.append(item)
+
+    if available(root / "GameData" / "profiles-v1.json"):
+        for name, row in read(home)["profiles"].items():
+            add("game", name, row.get("directory"))
+            add("game", name, row.get("title"), parent=True)
+            for key in ("catalog", "changeset", "vise"):
+                add("resource", name, row.get(key))
+
+    # The per-user binding stays under home even when the workspace has moved.
+    # A moved session index is derived output, never a second binding.
+    profiles = [home]
+    directory = home / "Runners"
+    if available(directory):
+        profiles.extend(p / "VehicleForge" for p in sorted(directory.iterdir())
+                        if re.fullmatch("[0-9a-f]{24}", p.name) and available(p) and p.is_dir())
+    for base in profiles:
+        cfg = metadata(base / "multi-host.json")
+        record = metadata(base / "runner.json")
+        if not cfg and not record:
             continue
-        if destination.relative_to(target).parts[0] in ("RunnerSessions", "GameEnvironments"):
-            continue  # Keep the original private save set and rollback environment.
-        if editing and source.relative_to(prior).parts[0] in ("Projects","Recovery","Thumbnails"):
-            continue
-        for src,rel,info in scan(source,Path(".")):
-            dst=destination/rel
-            if (info is None or not dst.is_file() or src.stat().st_nlink!=1 or
-                    any(src.resolve().is_relative_to(root) for root in protected)):
-                continue
-            library.ordinary_path(dst)
-            if dst.stat().st_size!=info[0] or dst.stat().st_nlink!=1 or dst.samefile(src):
-                continue
-            checksum=project_library.fingerprint(src)
-            if project_library.fingerprint(dst)==checksum:
-                candidates.append((src,dst,info[0],checksum))
-    return candidates
+        label = " ".join(str(record.get("label") or cfg.get("process") or
+                             ("Default" if base == home else base.parent.name[:8])).split())
+        add("runner", label, record.get("originalRunner") or record.get("executable"), parent=True)
+        add("game", label, cfg.get("sharedGameSource"))
+        archive = cfg.get("privateArchive")
+        arguments = cfg.get("arguments")
+        if (not cfg.get("sharedGameSource") and not archive and isinstance(arguments, list)
+                and len(arguments) > 1 and isinstance(arguments[1], str) and Path(arguments[1]).is_absolute()):
+            add("game", label, arguments[1], parent=True)
+        add("session", label, cfg.get("root"))
+        mods = cfg.get("mods") or record.get("mods")
+        if cfg.get("nativeMod") is True and not archive:
+            if mods:
+                add("native", label, mods)
+            else:
+                places.append(ReviewLocation("native", label, None))
+        else:
+            add("mods", label, mods)
+            add("private", label, archive)
+
+    if root == home and available(home / "project-library.json"):
+        add("projects", "", str(project_library.location(home)))
+    if root != home or available(home / packages.SETTINGS):
+        config = packages.config(home)
+        if config:
+            add("builds", "", config["directory"])
+            for key, path in config["stores"].items():
+                if not Path(path).is_relative_to(root):
+                    add("store", key[:8], path)
+    return places
+
+
+def cleanup_candidates(home, prior, target, mappings=None, *, editing=False):
+    from workspace_cleanup import review
+    return review(home, prior, target, mappings, editing=editing)
 
 
 def remove_verified_copies(home, prior, target, candidates):
-    """Reconfirm the active workspace and every copy immediately before unlinking."""
-    removed=0
-    reclaimed=0
-    skipped=[]
-    with library.locked():
-        if paths.root(home)!=target or prior==target:
-            raise ValueError("The active workspace changed. No files were removed.")
-        cleanup_idle(home)
-        protected=protected_game_paths(home)
-        for src,dst,size,checksum in candidates:
-            try:
-                if (not src.is_relative_to(prior) or not dst.is_relative_to(target) or
-                        any(src.resolve().is_relative_to(root) for root in protected)):
-                    raise ValueError("File is outside the verified migration")
-                library.ordinary_path(src)
-                library.ordinary_path(dst)
-                if (src.stat().st_nlink!=1 or dst.stat().st_nlink!=1 or dst.samefile(src) or
-                        src.stat().st_size!=size or dst.stat().st_size!=size or
-                        project_library.fingerprint(src)!=checksum or
-                        project_library.fingerprint(dst)!=checksum):
-                    raise ValueError("A copy has changed")
-                src.unlink()
-                removed+=1
-                reclaimed+=size
-            except (OSError,ValueError):
-                skipped.append(src)
-    return removed,reclaimed,skipped
+    from workspace_cleanup import remove
+    return remove(home, prior, target, candidates)
 
 
 def remap(stage, target, files, mappings, *, write=None, protected=()):
@@ -303,7 +369,9 @@ def remap(stage, target, files, mappings, *, write=None, protected=()):
         data = load(profiles)
         for row in data["profiles"].values():
             before = profiles.parent/cache_key(row)
-            for field in ("catalog", "changeset"):
+            for field in ("catalog", "changeset", "vise"):
+                if field not in row:
+                    continue
                 row[field] = redirect(row.get(field, ""), mappings, protected)
             after = profiles.parent/cache_key(row)
             if before != after and before.exists():
@@ -543,14 +611,14 @@ def activate(home, target, *, migrate=False, confirm=None, action=None):
         state = paths.state(home)
         kind, marker = destination(home,target,state)
         action = action or ("move" if migrate else "open" if kind=="open" else "create")
-        if action not in ("open","move","create") or (action=="open") != (kind=="open"):
+        if action not in ("open","move","copy","create") or (action=="open") != (kind=="open"):
             raise ValueError("The destination changed. Use Open for existing data or select an empty folder.")
         if kind=="open":
             packages.check_folder(target,write=True)
             if target == home:
                 return restore_home(home,state)
             return open_workspace(home,target,state,marker,confirm)
-        migrate = action=="move"
+        migrate = action in ("move","copy")
         path = packages.location(home)
         if target.is_relative_to(path) or path.is_relative_to(target):
             raise ValueError("Choose a folder outside the current package directory.")
@@ -588,6 +656,13 @@ def activate(home, target, *, migrate=False, confirm=None, action=None):
                         rebase_overlay(home, rel.parts[1].removesuffix("-overlay"), source, dest)
             if migrate:
                 remap(stage, target, files, mappings, protected=protected_game_paths(home))
+                for store in (stage/"Builds"/(STORE+key)).iterdir():
+                    folder = stage/"RunnerSessions"/store.name/"VehicleForge"
+                    if (folder/"catalog.json").exists() or (folder/"addons.tsv").exists():
+                        rows = list(library.installed_rows(store))
+                        catalog, records = library.index_contents(rows)
+                        atomic_json(folder/"catalog.json", catalog)
+                        (folder/"addons.tsv").write_text(records, encoding="utf-8")
                 if snapshot(home,target,key)[0] != files:
                     raise ValueError("Workspace changed during migration. Close other jobs and retry.")
             published = []

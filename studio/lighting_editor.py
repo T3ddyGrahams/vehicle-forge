@@ -1,11 +1,30 @@
 """Source lighting workspace. Overrides are deliberately separate from native materials."""
 from copy import deepcopy
 import numpy as np
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
-                               QPushButton, QCheckBox, QDoubleSpinBox, QMessageBox, QDialogButtonBox)
-from vehicle_lighting import detect, diagnostics, ROLES, fit_emitters, prefer_source_channels, joint_name
+                               QPushButton, QCheckBox, QMessageBox, QDialogButtonBox)
+from emitter_panel import choices, light_name
+from lighting_controls import form, number
+from vehicle_lighting import diagnostics, ROLES, joint_name
+from lamp_preview import combined_turn, editable_lamps, rear_tone
 from transform_view import TransformView
-from viewport import scene, affine
+from viewport import scene, affine, preview_config
+
+
+def guide_color(lamp, state):
+    """Show a shared stop/turn emitter once in either function's guide."""
+    kind = lamp["role"]
+    if kind in ("ignore", "review"):
+        return None
+    turn = combined_turn(lamp)
+    indicator = kind == "indicator" or bool(turn)
+    if state not in ("all", kind) and not (indicator and
+            state in ("indicator", "hazards", lamp["side"] + " indicator")):
+        return None
+    if kind == "brake" or rear_tone(lamp) == "red":
+        return (1., .03, .01)
+    return {"tail": (.6, .05, .01), "indicator": (1., .55, .04)}.get(kind, (.85, .94, 1.))
 
 
 def edit(ui):
@@ -13,64 +32,88 @@ def edit(ui):
     ui.lighting.refresh()
     saved = cfg.get("light_preview", {})
     dialog = QDialog(ui)
-    dialog.setWindowTitle("Lighting • Light emitters")
-    dialog.resize(1040, 660)
+    dialog.setWindowTitle("Light guides")
+    area = dialog.screen().availableGeometry()
+    dialog.resize(min(1040, int(area.width() * .94)), min(660, int(area.height() * .90)))
     layout = QVBoxLayout(dialog)
-    layout.addWidget(QLabel("Drag axes to move in oriented source units. Green ring adjusts yaw. Cone width, color and range are guides only."))
+    hint = QLabel("Drag an axis to move the light. Turn the green ring to aim.")
+    hint.setToolTip("Positions use the original model units. Beam width, colour and range are guides only.")
+    layout.addWidget(hint)
     view = TransformView()
+    view.selection_style = ui.view.selection_style
+    view.part_keys = []
     view.allow_yaw = True
     dialog.finished.connect(dialog.deleteLater)
     frame = []
     view.set_source(ui.p["source"],ui.doc,ui.data,ui.say)
     dialog.finished.connect(view.cleanup)
-    view.parts, dims = scene(ui.doc, ui.data, cfg, 0, frame=frame)
+    view.parts, dims = scene(ui.doc, ui.data, preview_config(cfg, 0), 0, frame=frame, keys=view.part_keys)
     view.rows = ui.view.rows
     view.basis = np.asarray(affine({"rotation":cfg["orientation"]}))[:3,:3]*3.1/max(dims)
     origin = (frame[0]+frame[1])*.5*3.1/max(dims)
     layout.addWidget(view, 1)
     select, role, mode, source = (QComboBox() for _ in range(4))
-    role.addItems(ROLES)
-    mode.addItems(["all", "off", *ROLES[2:], "left indicator", "right indicator", "hazards"])
+    for kind in ROLES:
+        role.addItem(light_name(kind), kind)
+    for name, kind in (("All lights", "all"), ("Lights off", "off")):
+        mode.addItem(name, kind)
+    for kind in ROLES[2:]:
+        mode.addItem(light_name(kind), kind)
+    for kind in ("left indicator", "right indicator", "hazards"):
+        mode.addItem(kind.capitalize(), kind)
+    role.setToolTip("Change the function in the preview only.")
     night = QCheckBox("Night")
+    names = {}
+    surfaces = {}
     for i, node in enumerate(ui.doc["nodes"]):
         if "mesh" not in node:
             continue
         mesh = ui.doc["meshes"][node["mesh"]]
         for j, prim in enumerate(mesh["primitives"]):
             mat = ui.doc["materials"][prim["material"]] if "material" in prim else {}
-            source.addItem(f"{i}:{j}  {node.get('name','')} / {mesh.get('name','')} / {mat.get('name','')}", f"{i}:{j}")
+            key = f"{i}:{j}"
+            parts = [obj.get("name") for obj in (mat, mesh, node) if obj.get("name")]
+            names[key] = parts[0] if parts else "Surface"
+            surfaces[key] = "\n".join([*dict.fromkeys(parts), key])
+    for key, name in choices(names):
+        source.addItem(name, key)
+        source.setItemData(source.count() - 1, surfaces[key], Qt.ToolTipRole)
     for widget in (select, source):
-        widget.setMinimumContentsLength(30)
+        widget.setMinimumContentsLength(12)
         widget.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-    native = QCheckBox("Compile manual XYZ on automatically matched lamp joints")
+        widget.currentIndexChanged.connect(
+            lambda _index, box=widget: box.setToolTip(box.currentData(Qt.ToolTipRole) or ""))
+    source.setToolTip(source.currentData(Qt.ToolTipRole) or "")
+    native = QCheckBox("Export matched positions")
+    native.setToolTip("Apply manual positions to lights with a unique matching attachment.")
     native.setChecked(bool(cfg.get("light_positions")))
-    aim = QCheckBox("Compile yaw and pitch for selected headlamp")
+    aim = QCheckBox("Export selected headlight aim")
+    aim.setToolTip("Apply both angles to this headlight when available.")
     flags = QHBoxLayout()
     flags.addWidget(native)
     flags.addWidget(aim)
     layout.addLayout(flags)
-    fields = []
-    controls = QHBoxLayout()
-    layout.addLayout(controls)
-    for axis in "XYZ":
-        field = QDoubleSpinBox()
-        field.setPrefix(axis+"  ")
-        field.setDecimals(7)
-        field.setRange(-1e8,1e8)
-        field.setSingleStep(float(max(dims))*.001)
-        field.setKeyboardTracking(False)
-        controls.addWidget(field)
-        fields.append(field)
+    rows = []
+    for components in (("X","Y","Z"),("Yaw","Pitch")):
+        strip = QHBoxLayout()
+        layout.addLayout(strip)
+        for axis in components:
+            angular = axis in ("Yaw","Pitch")
+            limit = (90 if axis=="Pitch" else 360) if angular else 1.e8
+            holder = QVBoxLayout()
+            strip.addLayout(holder)
+            tip = ("Angles in degrees. Select Export selected headlight aim to save them in the game."
+                   if angular else "Position in model units. Select Export matched positions to save it in the game.")
+            control = number(form(holder),axis,(-limit,limit),1 if angular else float(max(dims))*.001,
+                             "°" if angular else "",0.,tip,decimals=2 if angular else 7)
+            rows.append(control)
+    fields = [r.field for r in rows[:3]]
+    angles = [r.field for r in rows[3:]]
+    active_change = None
     undo, redo = [], []
     included = set(saved.get("include", []))
     def automatic():
-        from light_assignments import resolve, manual_bindings
-        regions, midline = {}, []
-        lamps = detect(ui.doc, ui.data, cfg, included, regions=regions, midline=midline)
-        manual = resolve(ui.doc, ui.data, cfg)
-        manual_bindings(ui.doc, ui.data, cfg, {**ui.lighting.rear, **manual}, lamps, regions, midline[0] if midline else 0.)
-        fit_emitters(ui.doc, ui.data, cfg, lamps, regions)
-        lamps = prefer_source_channels(ui.doc, lamps, regions, manual, cfg.get("material_overrides") or {})
+        lamps = editable_lamps(ui, included)
         for lamp in lamps.values():
             lamp.setdefault("confidence","assigned")
             lamp["front"] = lamp["yaw"] == 0 and lamp["role"] not in ("tail","brake","reverse")
@@ -80,19 +123,11 @@ def edit(ui):
             lamp.setdefault("pitch",0.)
         return lamps
 
-    angles = []
-    for name in ("Yaw", "Pitch"):
-        field = QDoubleSpinBox()
-        field.setPrefix(name+" ")
-        field.setSuffix("°")
-        limit = 90 if name=="Pitch" else 360
-        field.setRange(-limit,limit)
-        field.setKeyboardTracking(False)
-        controls.addWidget(field)
-        angles.append(field)
     note = QLabel()
+    note.setWordWrap(True)
     layout.addWidget(note)
     lamps = automatic()
+    defaults = deepcopy(lamps)
     for k, override in saved.get("changes", {}).items():
         if k in lamps and override["role"] in ROLES:
             vec = np.array([*override["position"],override["yaw"]],float)
@@ -117,33 +152,40 @@ def edit(ui):
         view.targets = {}
         view.night = night.isChecked()
         view.selected = select.currentData()
-        for field in fields+angles:
-            field.setEnabled(view.selected in lamps)
-        note.setText("No emitter detected. Include a mesh to inspect it.")
+        for control in rows:
+            control.setEnabled(view.selected in lamps)
+        note.setText("Choose a surface to add a light.")
+        note.setToolTip("")
         for key, lamp in lamps.items():
             pos = np.asarray(lamp["position"]) @ view.basis - origin
             kind = lamp["role"]
             if key == view.selected:
-                role.setCurrentText(kind)
+                role.setCurrentIndex(role.findData(kind))
                 binding = lamp["binding"]
                 aim.setEnabled((binding or "").startswith("headlight_"))
                 aim.blockSignals(True)
                 aim.setChecked(lamp["native_aim"])
                 aim.blockSignals(False)
-                note.setText(("Candidate joint: "+binding+" • requires a unique match during compilation." if binding else
-                              "No dedicated joint detected. Preview only.")+" Role is preview only. Unchecked angles are preview only.")
-                for field, value in zip(fields+angles,[*lamp["position"],lamp["yaw"],lamp["pitch"]]):
-                    field.blockSignals(True)
-                    field.setValue(value)
-                    field.blockSignals(False)
+                function = ("Combined brake and red rear indicator. " if combined_turn(lamp) else
+                            "Rear indicator ("+rear_tone(lamp)+"). " if rear_tone(lamp) else "")
+                note.setText(function + ("Export needs one matching attachment." if binding else
+                                         "Preview only. No matching attachment."))
+                note.setToolTip((binding + "\n" if binding else "") +
+                                "Only checked options affect the game. Function changes stay in this preview.")
+                base = defaults.get(key,lamp)
+                initial = [*base["position"],base["yaw"],base["pitch"]]
+                values = [*lamp["position"],lamp["yaw"],lamp["pitch"]]
+                for i,control in enumerate(rows):
+                    control.set_value(values[i])
+                    control.set_reset(initial[i])
+                    if i<3:
+                        radius = max(1.e-6,float(max(dims))*.1)
+                        control.set_slider_range(initial[i]-radius,initial[i]+radius)
                 view.targets[key] = pos
-            state = mode.currentText()
-            active = state in ("all", kind) or (kind=="indicator" and state in ("hazards",lamp["side"]+" indicator"))
-            if active and kind not in ("ignore","review"):
-                view.targets[key] = pos
-            if not active or kind in ("ignore","review"):
+            rgb = guide_color(lamp, mode.currentData())
+            if rgb is None:
                 continue
-            rgb = {"brake":(1,.03,.01), "tail":(.6,.05,.01), "indicator":(1,.55,.04)}.get(kind,(.85,.94,1))
+            view.targets[key] = pos
             yaw,pitch = np.radians([lamp["yaw"],lamp["pitch"]])
             side = np.array([np.cos(yaw),0,np.sin(yaw)])
             axis = np.array([np.sin(yaw)*np.cos(pitch),np.sin(pitch),-np.cos(yaw)*np.cos(pitch)])
@@ -159,18 +201,46 @@ def edit(ui):
     def refresh(key=None):
         select.blockSignals(True)
         select.clear()
-        for k, lamp in lamps.items():
-            select.addItem(f"{k}  {lamp['side']} • {lamp['confidence']} confidence • {lamp['label']}",k)
+        labels = {k: light_name("combined" if combined_turn(lamp) else lamp["role"], lamp["side"])
+                  for k, lamp in lamps.items()}
+        for k, name in choices(labels):
+            lamp = lamps[k]
+            select.addItem(name, k)
+            select.setItemData(select.count() - 1, f"{lamp['label']}\n{k}\nConfidence   {lamp['confidence']}",
+                               Qt.ToolTipRole)
         select.setCurrentIndex(max(0,select.findData(key)))
         select.blockSignals(False)
+        select.setToolTip(select.currentData(Qt.ToolTipRole) or "")
         role.setEnabled(bool(lamps))
         render()
 
     def snapshot():
         return deepcopy(lamps), included.copy()
 
+    def begin():
+        nonlocal active_change
+        active_change = snapshot()
+
+    def cancel():
+        nonlocal active_change, lamps, included
+        if active_change is not None:
+            lamps,included = active_change
+            active_change = None
+            render()
+
+    def finish():
+        nonlocal active_change
+        if active_change is not None:
+            before, active_change = active_change, None
+            change(before)
+
+    for control in rows:
+        control.begin.connect(begin)
+        control.cancelled.connect(cancel)
+        control.finish.connect(finish)
+
     def change(old):
-        if old != (lamps,included):
+        if active_change is None and old != (lamps,included):
             undo.append(old)
             redo.clear()
         render()
@@ -206,7 +276,7 @@ def edit(ui):
     for i,field in enumerate(fields):
         def set_coordinate(value, axis=i):
             if view.selected in lamps:
-                old = snapshot()
+                old = active_change or snapshot()
                 lamps[view.selected]["position"][axis] = value
                 change(old)
         field.valueChanged.connect(set_coordinate)
@@ -214,7 +284,7 @@ def edit(ui):
     for field,name in zip(angles,("yaw","pitch")):
         def set_angle(value, axis=name):
             if view.selected in lamps:
-                old = snapshot()
+                old = active_change or snapshot()
                 lamps[view.selected][axis] = value
                 change(old)
         field.valueChanged.connect(set_angle)
@@ -228,8 +298,9 @@ def edit(ui):
 
     def assign():
         old = snapshot()
-        lamps[view.selected]["role"] = role.currentText()
+        lamps[view.selected]["role"] = role.currentData()
         change(old)
+        refresh(view.selected)
 
     def scan(reset=False, add=False):
         old = snapshot()
@@ -239,6 +310,7 @@ def edit(ui):
         if add and source.currentData():
             included.add(source.currentData())
         found = automatic()
+        defaults.update(deepcopy(found))
         for k, lamp in found.items():
             lamps.setdefault(k,lamp)
         change(old)
@@ -265,14 +337,20 @@ def edit(ui):
 
     view.read_value,view.write_value,view.record = read,write,record
     view.nudge,view.history,view.pick = nudge,history,lambda k:select.setCurrentIndex(select.findData(k))
+    def select_surface(index):
+        pair = tuple(map(int, source.itemData(index).split(":")))
+        view.focus = ("primitive", pair)
+        view.update()
+
+    source.activated.connect(select_surface)
     select.currentIndexChanged.connect(render)
     role.activated.connect(assign)
     mode.currentIndexChanged.connect(render)
     night.toggled.connect(render)
-    for items in ((select,role,mode,night),(source,("Include mesh / material",lambda:scan(add=True))),
-                  (("Auto detect",scan),("Reset to automatic",lambda:scan(reset=True)),
-                   ("Mirror to opposite",mirror),("Undo",history),("Redo",lambda:history(True)),
-                   ("Validate preview",lambda:QMessageBox.information(dialog,"Lighting","\n".join(diagnostics(lamps)))))):
+    for items in ((select,role,mode,night),(source,("Add surface",lambda:scan(add=True))),
+                  (("Detect lights",scan),("Reset to automatic",lambda:scan(reset=True)),
+                   ("Mirror",mirror),("Undo",history),("Redo",lambda:history(True)),
+                   ("Check preview",lambda:QMessageBox.information(dialog,"Lighting","\n".join(diagnostics(lamps)))))):
         row = QHBoxLayout()
         layout.addLayout(row)
         for item in items:
@@ -281,7 +359,11 @@ def edit(ui):
                 button.clicked.connect(item[1])
                 row.addWidget(button)
             else:
-                row.addWidget(item)
+                if item is not night:
+                    label = QLabel({select:"Light", role:"Function", mode:"Preview", source:"Surface"}[item])
+                    label.setBuddy(item)
+                    row.addWidget(label)
+                row.addWidget(item, 1 if item is select or item is source else 0)
     buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
@@ -310,3 +392,5 @@ def edit(ui):
             cfg["light_preview"] = dict(include=sorted(included), changes=changes)
         else:
             cfg.pop("light_preview",None)
+        if getattr(ui.view,"simulator",None):
+            ui.view.simulator.refresh(True)

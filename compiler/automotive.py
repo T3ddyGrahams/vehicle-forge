@@ -22,7 +22,7 @@ def sampler_uv(ref):
             tuple(transform.get("scale", (1, 1))), transform.get("rotation", 0))
 
 
-def classify(m, meshes=(), override=None):
+def classify(m, meshes=(), override=None, *, source_lamp=False):
     p = m.get("pbrMetallicRoughness", {})
     ext = m.get("extensions", {})
     rgb = list(map(unit, p.get("baseColorFactor", [1]*4)))
@@ -49,10 +49,12 @@ def classify(m, meshes=(), override=None):
         role = "glass"
     elif any(emission):
         role = "light"
-        if not words & {"light","lights","headlight","taillight","lamp","led"}:
+        if not source_lamp and not words & {"light","lights","headlight","taillight","lamp","led"}:
             notes.append("explicit emission without a lamp hint; check decorative intent")
     elif coat:
         role = "clearcoat"
+    elif m.get("_wheelCoating") and metallic < .5:
+        role = "gloss" if rough < .4 else "matte"
     elif words & {"rubber","tire","tyre"} and metallic < .5:
         role = "rubber"
     elif "carbon" in words and metallic < .9:
@@ -77,14 +79,26 @@ def classify(m, meshes=(), override=None):
         elif hints & {"plastic", "rubber", "tire", "tyre"} and role in {"metal", "chrome"}:
             notes.append("Metallic response conflicts with a nonmetal material hint")
     if override is not None:
-        if override not in ROLES or (override=="light" and not any(emission)):
+        if override not in ROLES or (override=="light" and not any(emission)
+                                     and not (m.get("_authoredEmission") and "emissiveFactor" in m)):
             raise ValueError("invalid automotive override")
         role = override
         notes.append("explicit role override")
+    # Studio approximates transmitted light on an otherwise opaque sheet.
+    # Resolve the same scalar once for the inspector, preview and native bake.
+    # BLEND (including GTA-V's texture alpha), masks and authored tint win.
+    if (role == "glass" and alpha == "OPAQUE" and rgb[3] == 1.
+            and not m.get("_authoredOpacity") and not m.get("opacityTexture") and not m.get("_glassCoverage")):
+        optics = ext.get("KHR_materials_transmission", {})
+        rgb[3] = 1. - .84 * optics.get("transmissionFactor", .8)
     if any(emission) and role != "light":
         notes.append("emission omitted for "+role)
     if alpha == "MASK" or m.get("doubleSided"):
         notes.append("cutout/culling uses native template")
+    if m.get("_surfaceApproximation"):
+        notes.append("Missing neutral input. Colour estimated from a uniform source swatch on the same part with matching shader parameters.")
+    if m.get("_trimApproximation"):
+        notes.append("Missing trim texture. Tint estimated from adjoining opaque trim at the glass edge.")
     surface = m.get("_gtaSurface")
     if surface is not None:
         if surface.get("missingSpecular"):
@@ -107,31 +121,56 @@ def classify(m, meshes=(), override=None):
             notes.append(key+" has no exact native scalar mapping")
     paint = m.get("extras", {})
     resolved = paint.get("resolvedPaint") if isinstance(paint, dict) else None
-    return dict(name=names[0], meshes=list(meshes), role=role, linear=rgb, metallic=metallic,
+    row = dict(name=names[0], meshes=list(meshes), role=role, linear=rgb, metallic=metallic,
                 **({"sourcePaint": resolved} if resolved else {}),
+                **({"authoredEmission": True} if m.get("_authoredEmission") else {}),
                 roughness=rough, specular=spec, coat=coat, emission=emission, textures=textures,
                 shader={"glass":"fa9cc069","light":"5a693bbe"}.get(role,"412da645"), notes=notes)
+    from surface_response import response
+    row["surfaceResponse"] = response(m, row)
+    if "_liveryChoice" in m:
+        row["liveryChoice"] = m["_liveryChoice"]
+        notes.append(f"Original livery {m['_liveryChoice']} over paint on UV {textures['baseColorTexture']}.")
+    if resolved:
+        from native_materials import srgb
+        row["activeFactorSRGB"] = [srgb(x) for x in m.get("_liveryPaint", rgb)[:3]]
+    from paint_finish import resolve
+    resolve(m, row, override)
+    return row
 
 
 def plan(doc, overrides=None):
     overrides = overrides or {}
     materials = doc.get("materials", [])
     used = [[] for _ in materials]
+    from source_lamps import gta5_lamp_role, gta5_lighting, source_channel
+    gta = gta5_lighting(doc)
+    tagged=set()
+    untagged=set()
     for i, mesh in enumerate(doc.get("meshes", [])):
         for prim in mesh["primitives"]:
             if "material" in prim:
                 used[prim["material"]].append(str(i)+" "+mesh.get("name",""))
+                if gta:
+                    channel = source_channel(prim, gta5_lighting(doc, prim))
+                    if gta5_lamp_role(channel, True):
+                        tagged.add(prim["material"])
+                    else:
+                        untagged.add(prim["material"])
     names = [m.get("name","") for m in materials]
     if any(not k or names.count(k)!=1 for k in overrides):
         raise ValueError("unresolved or ambiguous material override")
-    return [classify(m, used[i], overrides.get(names[i])) for i,m in enumerate(materials)]
+    # A channel is a lamp hint, not proof of a working switch. Keep mixed slots under review.
+    lamps=tagged-untagged
+    return [classify(m, used[i], overrides.get(names[i]),source_lamp=i in lamps) for i,m in enumerate(materials)]
 
 
 def graphite_profile(rows):
     """Select only measured paint matches. Other colours retain the imported diffuse."""
     from native_materials import srgb
     slots=[i for i,r in enumerate(rows) if r["role"] in ("paint","metallic_paint","clearcoat")
-           and not r.get("sourcePaint") and not r["textures"] and max(abs(srgb(c)-38) for c in r["linear"][:3])<=3]
+           and not r.get("sourcePaint") and not r.get("paintFinish", {}).get("mapped")
+           and not r["textures"] and max(abs(srgb(c)-38) for c in r["linear"][:3])<=3]
     if not slots:
         return None
     return dict(profile="graphite_1_0_2_1",material_count=len(rows),

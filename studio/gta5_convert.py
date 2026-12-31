@@ -12,7 +12,8 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 from PIL import Image
-from gta5_archive import discover, LIMIT
+from gta5_archive import discover
+from gta5_stream import TOTAL, tick, same, available
 
 
 def package_scope(key):
@@ -32,7 +33,7 @@ def belongs(path, scope):
     if not path.startswith(prefix):
         return False
     folders = path[len(prefix):].split("/")[:-1]
-    if any(part.endswith((".zip", ".rar")) or part == "dlc.rpf" for part in folders):
+    if any(part.endswith((".zip", ".rar", ".7z")) or part == "dlc.rpf" for part in folders):
         return False
     if layout == "loose":
         return not folders or folders[0] == "data"
@@ -41,11 +42,108 @@ def belongs(path, scope):
     return True
 
 
+def vehicle_and_kit_names(metadata, scope):
+    """Distinguish complete models from tuning fragments in this package only."""
+    vehicles, parts = set(), set()
+    for path, data in metadata.items():
+        if not belongs(path, scope):
+            continue
+        try:
+            root = xml(data)
+        except (ET.ParseError, ValueError, LookupError):
+            # Incomplete optional metadata cannot safely disqualify a model.
+            continue
+        if Path(path).name == "carcols.meta":
+            for group in ("visibleMods", "linkMods"):
+                parts.update((node.text or "").strip().lower() for node in
+                             root.iterfind(f".//Kits/Item/{group}/Item/modelName"))
+        else:
+            vehicles.update((node.text or "").strip().lower() for node in
+                            root.iterfind(".//InitDatas/Item/modelName"))
+    return vehicles, parts
+
+
+def kit_fragment(stem, names):
+    vehicles, parts = names
+    model = Path(stem).name.lower()
+    if model in vehicles:
+        return False
+    # Some DLCs omit carcols, while extracted stream packs often flatten
+    # their directories. Never guess from a suffix on a vehicle's model name.
+    folders = stem.lower().split("/")[:-1]
+    return model in parts or any(part in {"vehiclemods", "vehiclemods.rpf"}
+                                 or part.endswith("_mods.rpf") for part in folders)
+
+
+def _indicator_hints(files, scope):
+    """Match carvariations to carcols inside one package. No fallback to a default light."""
+    def value(item, tag):
+        fields = item.findall(tag)
+        if len(fields) != 1 or len(fields[0]):
+            return ""
+        field = fields[0]
+        text = (field.text or "").strip()
+        attr = field.get("value", "").strip()
+        return "" if attr and text and attr != text else attr or text
+
+    def setting(item, tag):
+        token = value(item, tag)
+        return int(token) if re.fullmatch(r"[0-9]{1,10}", token) else None
+
+    references, lights = defaultdict(list), defaultdict(list)
+    for path, data in files.items():
+        kind = Path(path).name
+        if kind not in ("carvariations.meta", "carcols.meta") or not belongs(path, scope):
+            continue
+        try:
+            root = xml(data)
+        except (ET.ParseError, ValueError, LookupError):
+            # An unreadable definition may also own this ID. Do not guess.
+            return {}
+        if kind == "carvariations.meta":
+            for entry in root.iterfind(".//variationData/Item"):
+                name = value(entry, "modelName").casefold()
+                if name:
+                    references[name].append(setting(entry, "lightSettings"))
+        else:
+            for entry in root.iterfind(".//Lights/Item"):
+                key = setting(entry, "id")
+                if key is not None:
+                    lights[key].append(entry)
+
+    result = {}
+    for model, ids in references.items():
+        if len(ids) != 1 or len(lights.get(ids[0], ())) != 1:
+            continue
+        indicators = lights[ids[0]][0].findall("indicator")
+        if len(indicators) != 1:
+            continue
+        packed = value(indicators[0], "color")
+        if not re.fullmatch(r"0[xX][0-9a-fA-F]{8}", packed):
+            continue
+        # The packed ARGB value describes a general lamp, not an emissive
+        # surface assignment. Preserve sRGB bytes, independently of power.
+        color = tuple(bytes.fromhex(packed[4:]))
+        token = value(indicators[0], "intensity")
+        try:
+            intensity = float(token)
+        except ValueError:
+            intensity = None
+        if intensity is not None and not 0 <= intensity < np.inf:
+            intensity = None
+        result[model] = (color, intensity)
+    return result
+
+
 def models(files, *, manual=False):
     candidates = defaultdict(dict)
     records = {}
+    names = {}
+    indicators = {}
+    declarations = {k: v for k,v in files.items() if Path(k).name in ("vehicles.meta", "carcols.meta")}
     metadata = {k: v for k,v in files.items() if Path(k).name in
                 ("vehicles.meta", "carvariations.meta", "handling.meta")}
+    light_metadata = {k: v for k,v in files.items() if Path(k).name in ("carcols.meta", "carvariations.meta")}
     for key, blob in sorted(files.items()):
         if key.endswith(".yft"):
             if key.endswith("_hi.yft") and files.get(key[:-7]+".yft",b"")[:8]==blob[:8]:
@@ -61,12 +159,17 @@ def models(files, *, manual=False):
                 yield key, edition
                 continue
             stem = key[:-4].removesuffix("_hi")
+            scope = package_scope(key)
+            if scope not in names:
+                names[scope] = vehicle_and_kit_names(declarations, scope)
+                indicators[scope] = _indicator_hints(light_metadata, scope)
+            if kit_fragment(stem, names[scope]):
+                continue
             high = files.get(stem+"_hi.yft")
             if high is not None and high[:8] != blob[:8]:
                 high = None
             # An identical selected fragment is evidence for aliases, even with
             # different filenames. Never collapse different liveries on name alone.
-            scope = package_scope(key)
             if scope not in records:
                 records[scope] = tuple(sorted((Path(k).name, hashlib.sha256(data).digest())
                                        for k,data in metadata.items() if belongs(k, scope)))
@@ -79,7 +182,8 @@ def models(files, *, manual=False):
             # Equal geometry and base textures can still have different paint,
             # handling or dictionary bindings. Keep all distinct metadata sets.
             options = candidates[signature]
-            variant = (Path(stem).name, sidecars) if sidecars else None
+            model = Path(stem).name
+            variant = (model, sidecars, indicators[scope].get(model)) if sidecars else None
             if variant not in options or options[variant][0] < rank:
                 options[variant] = rank, key, edition
     editions = defaultdict(list)
@@ -95,7 +199,8 @@ def models(files, *, manual=False):
             scope = package_scope(key)
             sidecars = records[scope]
             if scope[1] == "dlc.rpf" and {"vehicles.meta","carvariations.meta"} <= {n for n,_ in sidecars}:
-                identity = (Path(key).stem, sidecars)
+                model = Path(key).stem.removesuffix("_hi")
+                identity = (Path(key).stem, sidecars, indicators[scope].get(model))
             editions[identity].append((rank, key, edition))
     for variants in editions.values():
         if len(variants)==2 and len({v[2] for v in variants})==2:
@@ -108,6 +213,55 @@ def xml(data):
     if b"<!DOCTYPE" in data.upper():
         raise ValueError("Unexpected XML document type")
     return ET.fromstring(data.translate(None, bytes(i for i in range(32) if i not in (9,10,13))))
+
+
+def companion_files(files, scope, requested, version, remaining):
+    """Allow declared companions, never another car's DLC, unrelated archives or linked paths."""
+    from gta5_stream import read_stream, MEMBER
+    if not requested:
+        return
+    prefix = scope[0]
+    # Check shared folders beside nested stream/data or dlc.rpf in the selected container.
+    roots = {""}
+    for i, piece in enumerate(prefix.split("/")[:-1]):
+        lead = "/".join(prefix.split("/")[:i+1])+"/"
+        if piece.endswith((".zip",".rar",".7z")):
+            roots = {lead}
+        elif piece not in ("dlc.rpf","stream") and not piece.endswith(".rpf"):
+            roots.add(lead)
+    containers = {path+sub for path in roots for sub in ("","shared/","textures/")}
+    nearby = {k:v for k,v in files.items() if Path(k).name in requested
+              and k[:-len(Path(k).name)] in containers and not belongs(k,scope)
+              and v[:4]==b"RSC7" and v[4:8]==version}
+    if nearby:
+        yield nearby
+        requested = requested - {Path(k).name for k in nearby}
+        remaining -= sum(map(len,nearby.values()))
+    source = getattr(files,"location",None)
+    if not requested or not source or source.is_dir():
+        return
+    # Match exact, single-component names. Do not enumerate a download directory.
+    adjacent = {}
+    root = source.parent
+    for folder in (root,root/"shared",root/"textures"):
+        if not folder.is_dir() or folder.resolve()!=folder:
+            continue
+        for filename in sorted(requested):
+            if not re.fullmatch(r"[a-z0-9_#$.-]{1,128}(?:[+]hi)?[.]ytd",filename):
+                continue
+            candidate = folder/filename
+            if not candidate.is_file() or candidate.resolve()!=candidate:
+                continue
+            with candidate.open("rb") as stream:
+                if stream.read(8)!=b"RSC7"+version:
+                    continue
+                stream.seek(0)
+                data = read_stream(stream,os.fstat(stream.fileno()).st_size,
+                                   "Reading companion dictionaries",ceiling=min(remaining,MEMBER))
+                adjacent[candidate.relative_to(root).as_posix()] = data
+                remaining -= len(data)
+    if adjacent:
+        yield adjacent
 
 
 def shared_files():
@@ -131,12 +285,12 @@ def resources(files, key, *, dependencies=None):
             raise ValueError("Invalid resource name")
         local = str(Path(key).with_name(filename).as_posix())
         def eligible(data):
-            return edition is None or not data.startswith(b"RSC7") or data[4:8]==edition
+            return edition is None or data[:4]!=b"RSC7" or data[4:8]==edition
         if local in files and eligible(files[local]):
             return files[local]
         match = [v for k,v in files.items() if Path(k).name==filename
                  and belongs(k, scope) and eligible(v)]
-        if len(match)>1 and not all(v==match[0] for v in match):
+        if len(match)>1 and not all(same(v,match[0]) for v in match):
             raise ValueError("Multiple candidates for "+filename+". Select a single DLC.")
         return match[0] if match else None
     meta = find("vehicles.meta")
@@ -145,7 +299,7 @@ def resources(files, key, *, dependencies=None):
                 if x.findtext("modelName","").strip().lower()==name),None) if document is not None else None
     txd = row.findtext("txdName",name).strip().lower() if row is not None else name
     high = files.get(stem+"_hi.yft", b"")
-    parts = {"model.yft":high if high and (not files[key].startswith(b"RSC7") or high[:8] == files[key][:8]) else files[key]}
+    parts = {"model.yft":high if high and (files[key][:4]!=b"RSC7" or high[:8] == files[key][:8]) else files[key]}
     dictionaries = [txd,name]
     declared = [txd] if row is not None and row.findtext("txdName","").strip() else []
     available = set()
@@ -162,37 +316,57 @@ def resources(files, key, *, dependencies=None):
         dictionaries.append(resident)
         declared.append(resident)
     dictionaries.append("vehshare")
-    priority = {texture+".ytd":i for i,texture in enumerate(dict.fromkeys(filter(None,dictionaries)))}
+    # Only associate +hi with the matching declared dictionary, within
+    # one source. A same-named map in another DLC is not an upgrade.
+    priority = {}
+    for texture in dict.fromkeys(filter(None,dictionaries)):
+        for suffix in (".ytd", "+hi.ytd"):
+            priority.setdefault(texture+suffix,len(priority))
+    pairs = {}
+    def include(filename, data, group):
+        if sum(map(len,parts.values()))+len(data) > TOTAL:
+            raise ValueError("Select a smaller GTA V texture library (combined input budget exceeded).")
+        slot = str(len(parts))+".ytd"
+        parts[slot] = data
+        group[filename] = slot
+        if filename in priority and filename.endswith("+hi.ytd"):
+            owner = group.get(filename.removesuffix("+hi.ytd")+".ytd")
+            if owner:
+                pairs[slot] = owner
+
+    local_group = {}
     version = struct.pack("<I",5 if parts["model.yft"][4:8]==struct.pack("<I",171) else 13)
     for filename in priority:
         data = find(filename,version)
         if data:
             available.add(filename)
-            if sum(map(len,parts.values()))+len(data) > 2*LIMIT:
-                raise ValueError("Select a smaller GTA V texture library (1 GiB maximum).")
-            parts[str(len(parts))+".ytd"] = data
+            include(filename, data, local_group)
     # Prefer the selected DLC, then same-edition dictionaries in this package.
     # Do not silently choose between different copies of the same dictionary.
     from itertools import chain
-    for source in chain((files,), shared_files()):
+    for source in chain((files,),
+                        companion_files(files,scope,priority.keys()-available,version,
+                                        TOTAL-sum(map(len,parts.values()))),
+                        shared_files()):
         candidates = {}
+        group = {}
         for path, data in source.items():
             if not path.endswith(".ytd") or data[:4]!=b"RSC7" or data[4:8]!=version:
                 continue
             if source is files and not belongs(path, scope):
                 continue
             available.add(Path(path).name)
-            if any(data is other or data == other for other in parts.values()):
+            if any(same(data,other) for other in parts.values()):
                 continue
             candidates.setdefault(Path(path).name,[]).append(data)
         # A declared parent must win over an unrelated alphabetically earlier YTD.
         for filename in sorted(candidates, key=lambda n:(priority.get(n,len(priority)),n)):
             matches = candidates[filename]
-            if len(matches)>1 and not all(x==matches[0] for x in matches):
+            if len(matches)>1 and not all(same(x,matches[0]) for x in matches):
                 raise ValueError("Ambiguous shared dictionary "+filename+". Select a narrower resource directory.")
-            if sum(map(len,parts.values()))+len(matches[0]) > 2*LIMIT:
-                raise ValueError("Select a smaller GTA V texture library (1 GiB maximum).")
-            parts[str(len(parts))+".ytd"]=matches[0]
+            include(filename, matches[0], group)
+            if source is not files and dependencies is not None:
+                dependencies.setdefault("externalDictionaries",[]).append(filename)
     handling = find("handling.meta")
     values = {}
     identifier = row.findtext("handlingId","").strip().lower() if row is not None else ""
@@ -201,7 +375,8 @@ def resources(files, key, *, dependencies=None):
         for item in xml(handling).findall("./HandlingData/Item"):
             if item.findtext("handlingName","").strip().lower()==identifier:
                 matched = True
-                for field in ("fMass","fInitialDriveForce","fBrakeForce","fSteeringLock","fSuspensionRaise"):
+                for field in ("fMass","fInitialDriveForce","fBrakeForce","fSteeringLock","fSuspensionRaise",
+                              "fDriveBiasFront","nInitialDriveGears","fDriveInertia","fInitialDriveMaxFlatVel"):
                     value = item.find(field)
                     if value is not None:
                         parsed = float(value.get("value"))
@@ -209,6 +384,8 @@ def resources(files, key, *, dependencies=None):
                             values[field] = parsed
                 break
     if dependencies is not None:
+        if pairs:
+            dependencies["texturePairs"] = pairs
         dependencies.update(metadata="matched" if row is not None else "replacement-or-incomplete",
                             missingDictionaries=sorted({n+".ytd" for n in declared if n} - available),
                             missingHandling=identifier if identifier and not matched else None)
@@ -231,6 +408,11 @@ def variations(files, key, name, *, dependencies=None):
                 if values and all(x.isdecimal() and int(x)<=255 for x in values):
                     colors.append(dict(indices=list(map(int,values)),
                                        liveries=[i.get("value") for i in entry.findall("liveries/Item")]))
+                    # Optional author annotation. Ordinary variation lists only
+                    # specify indices and livery eligibility, not a default.
+                    flag = entry.find("isDefault")
+                    if flag is not None and (flag.get("value") or flag.text or "").strip().casefold() in ("true", "1"):
+                        colors[-1]["isDefault"] = True
             matches.append(colors)
     conflict = any(colors != matches[0] for colors in matches[1:])
     if dependencies is not None:
@@ -244,9 +426,9 @@ def convert(files, key, destination):
     from gta5_reader import read_vehicle
     with tempfile.TemporaryDirectory(dir=Path(destination).parent) as tmp:
         folder = Path(tmp)
-        root = read_vehicle(parts,folder)
+        root = read_vehicle(parts,folder,texture_pairs=dependencies.get("texturePairs"))
         colors = variations(files, key, name, dependencies=dependencies)
-        info = write_glb(root,folder,destination,name,row,colors)
+        info = write_glb(root,folder,destination,name,row,colors,source=(files,key))
         info["sourceDependencies"] = dependencies
         info["sourceHandling"] = handling
         info["resources"] = {n:hashlib.sha256(data).hexdigest() for n,data in parts.items()}
@@ -307,13 +489,63 @@ def lamp_channels(attrs, faces):
     if "Colour0" not in attrs:
         return np.zeros(len(faces), dtype=int)
     ids = attrs["Colour0"][faces,3]
-    return np.where((ids==ids[:,:1]).all(1),ids[:,0],0).astype(int)
+    # The low byte is packed alongside the rigid owner below. A fractional,
+    # non-finite or out-of-range Float32 ID must never change that owner.
+    first = ids[:,0]
+    valid = ((ids == first[:,None]).all(1) & np.isfinite(first) &
+             (first >= 0) & (first <= 255) & (first == np.trunc(first)))
+    return np.where(valid, first, 0).astype(np.uint8)
 
 
 def lamp_role(channel, front):
-    from vehicle_lighting import gta5_lamp_role
+    from source_lamps import gta5_lamp_role
     role = gta5_lamp_role(channel,front)
     return {"low":"headlight","tail":"taillight","brake":"brakelight"}.get(role,role)
+
+
+def lamp_sections(channel, pos, used, indices):
+    """Split only when the same directional channel reaches both ends.
+
+    Keep an entire connected lens intact across the axle plane. Adjacent
+    triangles and all their UV and colour streams must stay together.
+    Final placement uses the oriented vehicle bounds in vehicle_lighting.
+    """
+    front, rear = lamp_role(channel, True), lamp_role(channel, False)
+    z = pos[:, 2]
+    if front == rear or z.max() < 0 or z.min() >= 0:
+        yield used, pos, indices, front if z.max() < 0 else rear
+        return
+    from vehicle_lighting import islands
+    forward = np.zeros(len(used), dtype=bool)
+    for ids in islands(indices).values():
+        depth = z[ids]
+        forward[ids] = depth.min() + depth.max() < 0
+    triangles = indices.reshape(-1, 3)
+    for mask, role in ((forward, front), (~forward, rear)):
+        faces = triangles[mask[triangles[:, 0]]]
+        if len(faces):
+            keep, inverse = np.unique(faces.ravel(), return_inverse=True)
+            yield used[keep], pos[keep], inverse, role
+
+
+def unmapped_lamp(material):
+    """Make a local untextured variant without guessing which UVs were intended."""
+    from copy import deepcopy
+    mat = deepcopy(material)
+    extra = mat["extras"]
+    for owner, target, key in ((mat["pbrMetallicRoughness"], "baseColorTexture", "diffusesampler"),
+                               (mat, "normalTexture", "bumpsampler"),
+                               (mat, "emissiveTexture", "diffusesampler")):
+        ref = owner.pop(target, None)
+        if ref is None:
+            continue
+        extra["samplerBindings"][key].update(status="retained", textureIndex=ref["index"],
+                                              reason="No primary UVs on this surface")
+        if target == "emissiveTexture":
+            # Never light up the entire housing if the emission mask cannot be sampled.
+            extra["unmappedEmission"] = mat["emissiveFactor"]
+            mat["emissiveFactor"] = [0., 0., 0.]
+    return mat
 
 
 def wheel_instances(names, groups, discs, row):
@@ -342,11 +574,12 @@ def wheel_instances(names, groups, discs, row):
 
 
 def source_surface(shader, material, paint, glass):
+    from source_lamps import signal_shader
     params = {i.get("name"):dict(i.attrib) for i in shader.findall("Parameters/Item")
               if i.get("type")=="Vector" and i.get("name")}
     pbr = material["pbrMetallicRoughness"]
     factor = shader.find("Parameters/Item[@name='matDiffuseColor']")
-    if factor is not None and "lightsemissive" not in shader.findtext("Name","").lower():
+    if factor is not None and not signal_shader(shader.findtext("Name","")):
         tint = xyz(factor)
         if np.all((0<=tint)&(tint<=1)):
             pbr["baseColorFactor"] = [*tint.tolist(),pbr.get("baseColorFactor",[1]*4)[3]]
@@ -366,6 +599,7 @@ class TextureLookup:
     """Resolve texture names without making a hash collision a texture assignment."""
     def __init__(self, folder):
         from native_materials import parameter_hash
+        self.requests = defaultdict(set)
         self.files = defaultdict(set)
         self.aliases = defaultdict(set)
         manifest = json.loads((folder/"textures.json").read_text(encoding="utf-8"))
@@ -377,17 +611,42 @@ class TextureLookup:
             stem = name.removesuffix(".dds")
             self.aliases[stem].add(name)
             if name.isascii():
-                self.aliases[f"hash_{parameter_hash(name):08x}"].add(name)
+                # Some dictionaries retain the .dds suffix while the shader hashes the stem.
+                for token in {name,stem}:
+                    self.aliases[f"hash_{parameter_hash(token):08x}"].add(name)
         # New readers record selected and shadowed dictionaries. Older readers
         # only expose the winning name, so leave ownership unknown for them.
         sources = folder/"textureSources.json"
         self.sources = ({k.strip().lower():v for k,v in json.loads(sources.read_text(encoding="utf-8")).items()}
                         if sources.is_file() else {})
 
+    def register_requests(self, samplers):
+        """Check reverse dictionary matches against the whole drawable before binding."""
+        from native_materials import parameter_hash
+        for key in (*self.files, *samplers):
+            stem = key.removesuffix(".dds")
+            if not stem or stem.startswith("hash_") or not stem.isascii() or "/" in stem or "\\" in stem:
+                continue
+            for token in (stem, stem+".dds"):
+                self.requests[f"hash_{parameter_hash(token):08x}"].add(stem)
+
     def lookup(self, key):
         if not key:
             return {"status":"unassigned"}
         candidates = {key} if key in self.files else self.aliases.get(key.removesuffix(".dds"),set())
+        if not candidates and self.requests:
+            from native_materials import parameter_hash
+            stem = key.removesuffix(".dds")
+            if stem.isascii() and not stem.startswith("hash_"):
+                candidates = set()
+                for token in (stem, stem+".dds"):
+                    alias = f"hash_{parameter_hash(token):08x}"
+                    matches = self.files.keys() & {alias, alias+".dds"}
+                    if not matches or stem not in self.requests.get(alias, ()):
+                        continue
+                    if self.requests[alias] != {stem}:
+                        return {"status":"ambiguous","candidates":sorted(self.requests[alias])}
+                    candidates.update(matches)
         if not candidates:
             return {"status":"missing"}
         if len(candidates)!=1:
@@ -404,16 +663,25 @@ class TextureLookup:
         return result
 
 
-def source_samplers(shader):
-    # Keep sampler semantics consistent between PC editions.
+def sampler_key(name):
+    """Normalize legacy, enhanced and older hashed project references."""
+    from gta5_reader import NAMES
+    key = name.strip().lower()
+    if re.fullmatch("hash_[0-9a-f]{8}", key):
+        key = NAMES.get(int(key[5:],16),key).lower()
     aliases = {"diffusetex":"diffusesampler","bumptex":"bumpsampler",
-               "speculartex":"specsampler","detailtex":"detailsampler"}
+               "speculartex":"specsampler","detailtex":"detailsampler",
+               "diffusetex2":"diffusesampler2","bumptex2":"bumpsampler2",
+               "speculartex2":"specsampler2"}
+    return aliases.get(key,key)
+
+
+def source_samplers(shader):
     samplers = {}
     for item in shader.findall("Parameters/Item"):
         if item.get("type")!="Texture":
             continue
-        key = item.get("name","").strip().lower()
-        key = aliases.get(key,key)
+        key = sampler_key(item.get("name",""))
         value = item.findtext("Name","").strip().lower()
         if value and samplers.get(key) and value!=samplers[key]:
             raise ValueError("Conflicting GTA V texture references for "+key)
@@ -453,10 +721,13 @@ def detail_normal_limit(extra, image_path, has_frame):
     return None
 
 
-def write_glb(root, folder, destination, name, row=None, colors=None):
+def write_glb(root, folder, destination, name, row=None, colors=None, *, source=None):
+    import gta5_livery_source as liveries
     from scene_output import SceneOutput
+    from source_lamps import signal_shader
     output = SceneOutput()
     doc, view, accessor = output.doc, output.view, output.accessor
+    indicator = _indicator_hints(source[0], package_scope(source[1])).get(name) if source else None
 
     textures = TextureLookup(folder)
     cache = {}
@@ -465,38 +736,70 @@ def write_glb(root, folder, destination, name, row=None, colors=None):
         path, = textures.files[binding["texture"]]
         return folder/path
 
-    def texture(binding):
-        if not binding or binding["status"]!="unused":
-            return None
-        key = binding["texture"]
-        binding["status"] = "bound"
+    def image_ref(path, key, *, overlay=False):
         if key not in cache:
-            with Image.open(image_path(binding)) as image:
+            tick("Encoding vehicle textures")
+            with Image.open(path) as image:
+                if image.width*image.height*12 > available():
+                    raise ValueError("Not enough memory to encode a source texture. Close other apps and retry.")
+                rgba = image.convert("RGBA")
+                if overlay and not rgba.getchannel("A").getbbox():
+                    return None
                 buf = io.BytesIO()
-                image.convert("RGBA").save(buf,"PNG",compress_level=1)
+                rgba.save(buf,"PNG",compress_level=1)
             cache[key] = len(doc["images"])
-            doc["images"].append(dict(bufferView=view(buf.getvalue()),mimeType="image/png"))
+            doc["images"].append(dict(bufferView=view(buf.getbuffer()),mimeType="image/png"))
             doc["textures"].append(dict(source=cache[key]))
         return dict(index=cache[key])
 
+    def texture(binding):
+        if not binding or binding["status"]!="unused":
+            return None
+        binding["status"] = "bound"
+        return image_ref(image_path(binding), binding["texture"])
+
     variants = {}
-    def variant(index,role):
-        if not role:
+    def variant(index, role, attributes):
+        base = doc["materials"][index]
+        missing = ("TEXCOORD_0" not in attributes and "emissiveFactor" in base and
+                   ("emissiveTexture" in base or "normalTexture" in base
+                    or "baseColorTexture" in base.get("pbrMetallicRoughness", {})))
+        if not role and not missing:
             return index
-        mat = dict(doc["materials"][index])
-        mat["name"] += f" {role} {index}"
-        key = index,role
+        key = index, role, missing
         if key in variants:
             return variants[key]
+        mat = unmapped_lamp(base) if missing else dict(base)
+        if role:
+            mat["name"] += f" {role} {index}"
+        if missing:
+            mat["name"] += " (no UV0)"
         variants[key] = len(doc["materials"])
         doc["materials"].append(mat)
         return variants[key]
 
     d = root.find("Drawable")
-    shaders = d.find("ShaderGroup/Shaders")
+    shaders = list(d.find("ShaderGroup/Shaders"))
+    base_shader_count = len(shaders)
+    bones = list(d.find("Skeleton/Bones"))
+    names = [b.findtext("Name","") for b in bones]
+    notices, layers, links = [], [], []
+    unmapped, linked, attached = {}, {}, {}
+    carrier = any(liveries.is_layer(s.findtext("Name","").lower(),source_samplers(s)) for s in shaders)
+    if carrier and source:
+        layers, links = liveries.kit_layers(*source, name, folder, textures, image_ref, notices)
+    for model, bone, choices, draw, materials, digest in links:
+        if names.count(bone) != 1:
+            notices.append(f"{model}: No unique attachment joint {bone}.")
+            continue
+        attached.update({i:model for i in range(len(shaders),len(shaders)+len(materials))})
+        linked[draw] = dict(joint=names.index(bone), offset=len(shaders), choices=choices, sourceHash=digest)
+        shaders.extend(materials)
+    inputs = [source_samplers(shader) for shader in shaders]
+    textures.register_requests(name for samplers in inputs for name in samplers.values())
     for slot,shader in enumerate(shaders):
         kind = shader.findtext("Name","").strip().lower()
-        samplers = source_samplers(shader)
+        samplers = inputs[slot]
         bindings = {key:textures.lookup(value) for key,value in samplers.items()}
         diffuse = samplers.get("diffusesampler","")
         paint = "paint" in kind
@@ -505,8 +808,20 @@ def write_glb(root, folder, destination, name, row=None, colors=None):
         material = dict(name=kind+" "+diffuse,pbrMetallicRoughness=pbr,
                         extras=dict(sourceShader=kind,sourceShaderIndex=slot,samplers=samplers,
                                     samplerBindings=bindings))
+        if slot in attached:
+            material["name"] += f" · {attached[slot]} [{slot}]"
+            material["extras"]["gta5LinkedModel"] = attached[slot]
         diffuse_binding = bindings.get("diffusesampler")
-        mask_only = paint and (diffuse==samplers.get("specsampler") or "specmap" in diffuse)
+        spec_binding = bindings.get("specsampler")
+        # A hashed alias and a string can identify the same dictionary entry.
+        # The sampler relationship matters, not a substring in an artist's
+        # texture name. Never treat a cyan control map as a vehicle tint.
+        mask_only = (paint and diffuse_binding and spec_binding
+                     and diffuse_binding.get("status")==spec_binding.get("status")=="unused"
+                     and diffuse_binding["texture"]==spec_binding["texture"])
+        if mask_only:
+            diffuse_binding.update(status="shared",target="specsampler",
+                                   reason="A shared paint mask does not set the body colour.")
         tex = None if mask_only else texture(diffuse_binding)
         if tex:
             pbr["baseColorTexture"] = tex
@@ -521,12 +836,20 @@ def write_glb(root, folder, destination, name, row=None, colors=None):
                         opacity = 1.
             pbr["baseColorFactor"]=[1.,1.,1.,opacity]
         source_surface(shader,material,paint,glass)
-        if not (paint or glass or "emissive" in kind):
-            specular = texture(bindings.get("specsampler"))
+        if paint:
+            # Keep the linear source map for inspection and any detail alpha.
+            # It is neither a base colour nor a glTF metallic/roughness map.
+            specular = texture(spec_binding)
+            if specular:
+                material["extras"]["specularTexture"] = specular
+                spec_binding.update(status="retained",textureIndex=specular["index"],
+                                    reason="Kept as linear paint data. No verified direct PBR channel mapping.")
+        elif not (glass or "emissive" in kind):
+            specular = texture(spec_binding)
             if specular:
                 # The RGB specular map is linear. It is not a glTF metallic map.
                 material["extras"]["specularTexture"] = specular
-        if "lightsemissive" in kind:
+        if signal_shader(kind):
             factor = shader.find("Parameters/Item[@name='matDiffuseColor']")
             tint = xyz(factor) if factor is not None else np.ones(3)
             # HDR control values are not normalized diffuse colour factors.
@@ -547,9 +870,7 @@ def write_glb(root, folder, destination, name, row=None, colors=None):
             material["normalTexture"]=bump
         doc["materials"].append(material)
 
-    bones = list(d.find("Skeleton/Bones"))
     tags = {number(b,"Tag"):i for i,b in enumerate(bones)}
-    names = [b.findtext("Name","") for b in bones]
     from vehicle_scene import affine
     matrices = []
     for i,b in enumerate(bones):
@@ -580,79 +901,108 @@ def write_glb(root, folder, destination, name, row=None, colors=None):
         groups[target] = groups[source]
     parts = defaultdict(list)
     axis = np.array([[1,0,0],[0,0,1],[0,-1,0]])
-    for joint,drawers in [(None,[d]),*groups.items()]:
+    joints = [(None,[d]),*groups.items()]
+    joints.extend((each["joint"],[draw]) for draw,each in linked.items())
+    linked_parts, references = defaultdict(list), defaultdict(list)
+    for joint,drawers in joints:
         for drawer in drawers:
-            tier = next((x for x in ("High","Medium","Low","VeryLow")
-                         if drawer.find("DrawableModels"+x+"/Item") is not None),None)
-            if tier is None:
-                continue
-            for model in drawer.find("DrawableModels"+tier):
-                for geom in model.find("Geometries"):
-                    attrs,faces = streams(geom)
-                    if joint is None and "BlendWeights" in attrs:
-                        palette = np.fromstring(geom.findtext("BoneIDs",""),sep=",",dtype=int)
-                        weights = attrs["BlendWeights"]
-                        ids = attrs["BlendIndices"][np.arange(len(weights)),weights.argmax(1)].astype(int)
-                        if len(palette):
-                            if ids.min() < 0 or ids.max() >= len(palette):
-                                raise ValueError("Invalid local vehicle joint index.")
-                            ids = palette[ids]
-                        tri = ids[faces]
-                        owners = np.where(tri[:,1]==tri[:,2],tri[:,1],tri[:,0])
-                    else:
-                        owners = np.full(len(faces),joint if joint is not None else number(model,"BoneIndex"))
-                    if owners.min() < 0 or owners.max() >= len(bones):
-                        raise ValueError("Invalid vehicle joint reference.")
-                    shader_index = number(geom,"ShaderIndex")
-                    if not 0<=shader_index<len(shaders):
-                        raise ValueError("Invalid YFT shader reference")
-                    mat = doc["materials"][shader_index]
-                    channels = lamp_channels(attrs,faces) if "emissiveFactor" in mat else np.zeros(len(faces),int)
-                    pairs = owners.astype(np.int64)*256 + channels
-                    for pair in np.unique(pairs):
-                        owner, channel = divmod(int(pair),256)
-                        used,idx = np.unique(faces[pairs==pair].ravel(),return_inverse=True)
-                        transform = matrices[owner] if joint is not None or not number(model,"HasSkin") else np.eye(4)
-                        linear = axis@transform[:3,:3]
-                        if joint in instances:
-                            source = instances[joint]
-                            # Mirror across the vehicle centre plane around the target
-                            # pivot. Do not reflect twice for already mirrored bones.
-                            if names[source][-2]!=names[joint][-2] and np.dot(
-                                    matrices[source][:3,0], transform[:3,0])>0:
-                                linear = linear.copy()
-                                linear[:,0] *= -1
-                        pos = attrs["Position"][used]@linear.T+axis@transform[:3,3]
-                        if np.linalg.det(linear)<0:
-                            idx = idx.reshape(-1,3)[:,::-1].ravel()
-                        triangles = idx.reshape(-1,3)
-                        a,b,c = pos[triangles].transpose(1,0,2)
-                        valid = np.linalg.norm(np.cross(b-a,c-a),axis=1)>1e-12
-                        if not valid.any():
-                            continue
-                        if not valid.all():
-                            keep,idx = np.unique(triangles[valid].ravel(),return_inverse=True)
-                            used,pos = used[keep],pos[keep]
-                        out = {"POSITION":accessor(pos,"VEC3")}
-                        if "Normal" in attrs:
-                            normals = attrs["Normal"][used]@np.linalg.inv(linear)
-                            normals = repair_normals(pos,idx,normals)
-                            out["NORMAL"]=accessor(normals,"VEC3")
-                        for n in range(2):
-                            if "TexCoord"+str(n) in attrs:
-                                out[f"TEXCOORD_{n}"]=accessor(attrs["TexCoord"+str(n)][used],"VEC2")
-                        # GTA colours carry masks and light IDs, not glTF diffuse multipliers.
-                        for semantic in ("Colour0","Colour1"):
-                            if semantic in attrs:
-                                out["_GTA5_"+semantic.upper()]=accessor(attrs[semantic][used],"VEC4")
-                        parts[int(owner)].append(dict(attributes=out,indices=accessor(idx,"SCALAR",True),
-                                                      extras={"gta5LightChannel":channel} if channel else {},
-                                                      material=variant(shader_index,lamp_role(channel,pos[:,2].mean()<0))))
+            # Select by emitted geometry. A higher empty shell or a list of
+            # zero-area faces must not hide a lower, valid child drawable.
+            for tier in ("High","Medium","Low","VeryLow"):
+                emitted = False
+                for model in drawer.findall("DrawableModels"+tier+"/Item"):
+                    for geom in model.findall("Geometries/Item"):
+                        attrs,faces = streams(geom)
+                        if joint is None and "BlendWeights" in attrs:
+                            palette = np.fromstring(geom.findtext("BoneIDs",""),sep=",",dtype=int)
+                            weights = attrs["BlendWeights"]
+                            ids = attrs["BlendIndices"][np.arange(len(weights)),weights.argmax(1)].astype(int)
+                            if len(palette):
+                                if ids.min() < 0 or ids.max() >= len(palette):
+                                    raise ValueError("Invalid local vehicle joint index.")
+                                ids = palette[ids]
+                            tri = ids[faces]
+                            owners = np.where(tri[:,1]==tri[:,2],tri[:,1],tri[:,0])
+                        else:
+                            owners = np.full(len(faces),joint if joint is not None else number(model,"BoneIndex"))
+                        if owners.min() < 0 or owners.max() >= len(bones):
+                            raise ValueError("Invalid vehicle joint reference.")
+                        shader_index = number(geom,"ShaderIndex")
+                        if drawer in linked:
+                            shader_index += linked[drawer]["offset"]
+                        elif not 0 <= shader_index < base_shader_count:
+                            raise ValueError("Invalid YFT shader reference")
+                        if not 0<=shader_index<len(shaders):
+                            raise ValueError("Invalid YFT shader reference")
+                        mat = doc["materials"][shader_index]
+                        channels = lamp_channels(attrs,faces) if "emissiveFactor" in mat else np.zeros(len(faces),int)
+                        pairs = owners.astype(np.int64)*256 + channels
+                        for pair in np.unique(pairs):
+                            owner, channel = divmod(int(pair),256)
+                            used,idx = np.unique(faces[pairs==pair].ravel(),return_inverse=True)
+                            transform = matrices[owner] if joint is not None or not number(model,"HasSkin") else np.eye(4)
+                            if drawer in linked:
+                                transform = liveries.attachment_matrix(transform, attrs["Position"][used],
+                                                                       references.get(owner), axis)
+                            linear = axis@transform[:3,:3]
+                            if joint in instances:
+                                source = instances[joint]
+                                if names[source][-2]!=names[joint][-2]:
+                                    from wheel_instancing import opposite_frame
+                                    linear = opposite_frame(axis@matrices[source][:3,:3],linear)
+                            pos = attrs["Position"][used]@linear.T+axis@transform[:3,3]
+                            if np.linalg.det(linear)<0:
+                                idx = idx.reshape(-1,3)[:,::-1].ravel()
+                            triangles = idx.reshape(-1,3)
+                            a,b,c = pos[triangles].transpose(1,0,2)
+                            valid = np.linalg.norm(np.cross(b-a,c-a),axis=1)>1e-12
+                            if not valid.any():
+                                continue
+                            if not valid.all():
+                                keep,idx = np.unique(triangles[valid].ravel(),return_inverse=True)
+                                used,pos = used[keep],pos[keep]
+                            for used, pos, idx, role in lamp_sections(channel, pos, used, idx):
+                                emitted = True
+                                out = {"POSITION":accessor(pos,"VEC3")}
+                                if "Normal" in attrs:
+                                    normals = attrs["Normal"][used]@np.linalg.inv(linear)
+                                    normals = repair_normals(pos,idx,normals)
+                                    out["NORMAL"]=accessor(normals,"VEC3")
+                                for n in range(8):
+                                    if "TexCoord"+str(n) in attrs:
+                                        out[f"TEXCOORD_{n}"]=accessor(attrs["TexCoord"+str(n)][used],"VEC2")
+                                # GTA colours carry masks and light IDs, not glTF diffuse multipliers.
+                                for semantic in ("Colour0","Colour1"):
+                                    if semantic in attrs:
+                                        out["_GTA5_"+semantic.upper()]=accessor(attrs[semantic][used],"VEC4")
+                                prim = dict(attributes=out, indices=accessor(idx,"SCALAR",True),
+                                            extras={"gta5LightChannel":channel} if channel else {},
+                                            material=variant(shader_index, role, out))
+                                if drawer in linked:
+                                    info = linked[drawer]
+                                    prim["extras"].update(gta5LiveryChoices=info["choices"], sourceHash=info["sourceHash"])
+                                    linked_parts[int(owner)].append(prim)
+                                else:
+                                    parts[int(owner)].append(prim)
+                                    if linked:
+                                        references[int(owner)].append(pos)
+                                    if (carrier and "baseColorTexture" in mat["pbrMetallicRoughness"]
+                                            and "TexCoord1" in attrs and liveries.is_layer(
+                                                mat["extras"]["sourceShader"], mat["extras"]["samplers"])):
+                                        # Unassigned UVs can be stored as float subnormals.
+                                        uv = attrs["TexCoord1"][used]
+                                        tri = idx.reshape(-1,3)
+                                        bare = np.all(np.abs(uv[tri]) < np.finfo(np.float32).tiny,axis=(1,2))
+                                        if bare.any():
+                                            unmapped[id(prim)] = (tri,bare)
+                if emitted:
+                    break
     for i,b in enumerate(bones):
         node = dict(name=names[i],extras=dict(sourceJoint=number(b,"Tag"),pivot=(axis@matrices[i][:3,3]).tolist()))
         node["extras"]["bindMatrix"] = matrices[i][:3].tolist()
         if i in instances:
             node["extras"]["wheelInstanceOf"] = names[instances[i]]
+            node["extras"]["wheelInstanceBasis"] = "proper"
         if i in discs:
             node["extras"]["discDimensions"] = discs[i].tolist()
         if parts[i]:
@@ -664,7 +1014,11 @@ def write_glb(root, folder, destination, name, row=None, colors=None):
             doc["scenes"][0]["nodes"].append(i)
         else:
             doc["nodes"][parent].setdefault("children",[]).append(i)
-    used_slots = sorted({p["material"] for mesh in doc["meshes"] for p in mesh["primitives"]})
+    base_slots = sorted({p["material"] for mesh in doc["meshes"] for p in mesh["primitives"]})
+    base_counts = [len(mesh["primitives"]) for mesh in doc["meshes"]]
+    if linked_parts:
+        liveries.attach(doc, linked_parts, layers)
+    used_slots = base_slots + sorted({p["material"] for ps in linked_parts.values() for p in ps}-set(base_slots))
     remap = {slot:i for i,slot in enumerate(used_slots)}
     doc["materials"] = [doc["materials"][slot] for slot in used_slots]
     for mesh in doc["meshes"]:
@@ -689,6 +1043,33 @@ def write_glb(root, folder, destination, name, row=None, colors=None):
             material["normalTexture"] = ref
             detail.update(target="normalTexture",
                           approximation="Primary UV0 normal only. Secondary frequency and detail blending are not reproduced.")
+    if carrier:
+        available_uv = {p["material"] for mesh in doc["meshes"] for p in mesh["primitives"]
+                        if "TEXCOORD_1" in p["attributes"]}
+        for slot, material in enumerate(doc["materials"]):
+            extra = material["extras"]
+            samplers = extra["samplers"]
+            if not liveries.is_layer(extra["sourceShader"],samplers):
+                continue
+            if slot not in available_uv:
+                notices.append(f"Material {slot}: Paint graphics have no secondary UVs.")
+                continue
+            opts = layers or liveries.dictionary_layers(
+                samplers["diffusesampler2"], textures, folder, image_ref,
+                row is not None and "FLAG_HAS_LIVERY" in row.findtext("flags","").split())
+            if opts:
+                extra["liveries"] = opts
+            else:
+                notices.append(f"Material {slot}: Missing or transparent paint overlay.")
+    split = liveries.split_unmapped(doc, output, unmapped)
+    for material in doc["materials"]:
+        extra = material["extras"]
+        for key,binding in extra["samplerBindings"].items():
+            if key not in ("diffusesampler2","specsampler2","bumpsampler2"):
+                continue
+            ref = texture(binding)
+            if ref:
+                binding.update(status="retained", textureIndex=ref["index"])
     for field in ("textures","images"):
         if not doc[field]:
             del doc[field]
@@ -704,8 +1085,27 @@ def write_glb(root, folder, destination, name, row=None, colors=None):
     doc["extras"] = dict(sourceModel=name,sourceLightingVersion=1,
                          missingTextures=sorted(issues["missing"]),ambiguousTextures=sorted(issues["ambiguous"]))
     doc["extras"]["colorVariations"] = colors or []
+    if indicator is not None:
+        color, intensity = indicator
+        doc["extras"]["sourceIndicator"] = {"color": list(color)}
+        if intensity is not None:
+            doc["extras"]["sourceIndicator"]["intensity"] = intensity
     from gta5_paint import resolve_paint
-    resolve_paint(doc)
+    from gta5_surface import resolve_neutral_albedo
+    resolve_paint(doc, importing=True)
+    if carrier:
+        meta = doc["extras"]
+        meta["sourceLiveryVersion"] = 1
+        if notices:
+            meta["liveryWarnings"] = notices
+        options = next((m["extras"]["liveries"] for m in doc["materials"] if m["extras"].get("liveries")), [])
+        if options:
+            meta["defaultLivery"] = liveries.default_livery(options, meta)
+        if linked_parts or split:
+            meta["liveryLinks"] = dict(baseMaterials=len(base_slots),baseMeshes=len(base_counts),
+                                       baseCounts=base_counts)
+    for material in doc["materials"]:
+        resolve_neutral_albedo(material)
     doc["extras"]["resolvedPaint"] = [m["extras"]["resolvedPaint"] for m in doc["materials"]
                                        if "resolvedPaint" in m["extras"]]
     doc["extras"]["sourceLights"] = [{field.tag:dict(field.attrib) for field in light}
@@ -718,7 +1118,14 @@ def write_glb(root, folder, destination, name, row=None, colors=None):
         and item.find("BoxMin") is not None and item.find("BoxMax") is not None]
     if row is not None:
         doc["extras"]["vehicle"]={x.tag:x.text for x in row if x.tag in
-                                  ("vehicleMakeName","gameName","handlingId","vehicleClass")}
+                                  ("vehicleMakeName","gameName","handlingId","vehicleClass","audioNameHash")}
+        # The vehicle-level packed field is source metadata. Its alpha is not
+        # glass opacity and it does not identify a window modification slot.
+        fields = row.findall("diffuseTint")
+        if len(fields) == 1:
+            packed = (fields[0].get("value") or fields[0].text or "").strip()
+            if re.fullmatch(r"0[xX][0-9a-fA-F]{8}", packed):
+                doc["extras"]["vehicle"]["diffuseTint"] = packed
     output.write(destination)
     return doc["extras"]
 
@@ -728,10 +1135,10 @@ def make_project(glb, info):
     from fit_scene import auto_fit
     from import_rules import apply_verified
     doc, data = project.read_geometry_source(glb)
-    p = project.new(glb,document=doc)
     model = info["sourceModel"]
+    p = project.new(glb,document=doc,source_model=model)
     meta = info.get("vehicle", {})
-    p.update(model=model, name=meta.get("gameName") or model,
+    p.update(name=meta.get("gameName") or model,
              manufacturer=meta.get("vehicleMakeName") or "", gta5=info)
     if p["manufacturer"].casefold()==model.casefold():
         p["manufacturer"]=""
@@ -746,9 +1153,12 @@ def make_project(glb, info):
     cfg.update(auto_fit(doc,data,cfg) or {})
     apply_verified(p,doc,data)
     pivots = {n["name"][-2:]:dict(node=n["name"],point=n["extras"]["pivot"])
-              for n in doc["nodes"] if "mesh" in n and re.fullmatch("wheel_[lr][fr]",n["name"])}
+              for n in doc["nodes"] if re.fullmatch("wheel_[lr][fr]",n["name"])
+              and ("mesh" in n or n["name"][-2:] in getattr(doc,"_recovered_wheels",{}))}
     if len(pivots)==4:
-        cfg.update(wheels=pivots,wheel_source="imported",anchor_only=[],wheel_meshes=[])
+        from wheel_topology import source_extra
+        mode = "native" if any(source_extra(n.get("name")) for n in doc["nodes"]) else "imported"
+        cfg.update(wheels=pivots,wheel_source=mode,anchor_only=[],wheel_meshes=[])
     for n in doc["nodes"]:
         if n["name"] in ("seat_dside_f","seat_pside_f"):
             pivot = n["extras"]["pivot"]

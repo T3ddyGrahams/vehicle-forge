@@ -50,3 +50,7 @@ texts. This software is based in part on the work of the Independent JPEG Group.
 The project-owned [Windows starter](docs/WINDOWS_ENTRY.md) uses the project icon and imports Windows system libraries. Neither third-party executables nor SDK files are bundled with the starter.
 
 The fitted preview, archive diagnostics, atomic saves and startup cache recovery use the existing Python runtime and dependencies. This work adds no package to the installation. The [encoder notices](compiler/prebuilt/NOTICES.md), [license texts](compiler/prebuilt/LICENSES.txt) and matching Rust inputs are checked with the source archive. Integrity checks do not grant permission to redistribute a binary. Review the encoder and its dependencies separately before distribution.
+
+## Alpha distribution
+
+The Windows package retains [encoder notices](docs/ENCODER-NOTICES.txt), [runtime terms](docs/MICROSOFT-RUNTIME.txt) and the separate notices and source references inside the [Vise Forge runtime](https://github.com/zexrox/vise-forge/releases/tag/v0.9.10-forge.19). Studio can use a separately supplied FFmpeg installation for supported reference audio. Its binaries are outside this distribution. See [distribution details](docs/DISTRIBUTION.md) for the corresponding source.

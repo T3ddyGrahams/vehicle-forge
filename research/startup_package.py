@@ -11,11 +11,14 @@ def identity(name):
     return mmh3.hash64(name.encode("ascii"),signed=False)[0]
 
 def info_resource(body,model,donor="phoenix"):
-    rows=[(system(ptr),size) for kind,size,ptr in directory(body) if kind==0xf14244fd]
-    if len(rows)!=1 or rows[0][1]!=192 or u("Q",body,rows[0][0]+8)!=identity(donor):
-        raise ValueError("unrecognized vehicle info donor")
+    from component_catalog import info_contract, owner_keys
+    _,_,fields = info_contract(body,donor)
+    ids = owner_keys(model,len(fields))
+    if len(set(ids))!=len(ids) or any(not key or struct.pack("<Q",key) in body for key in ids):
+        raise ValueError("Vehicle info identity collision")
     payload=bytearray(body)
-    struct.pack_into("<Q",payload,rows[0][0]+8,identity(model))
+    for offset,key in zip(fields,ids):
+        struct.pack_into("<Q",payload,offset,key)
     return struct.pack("<4s4BII",b"RSC8",3,31,0,0,len(payload),3)+payload
 
 def native_paint(donor, rows, requested, catalog):
@@ -32,14 +35,18 @@ def native_paint(donor, rows, requested, catalog):
 
 
 def build(source,archive,model,info=None,catalog=None,*,fit=None,donor="phoenix"):
-    from donor_profiles import FIXED_PROFILES, occupant_profile, require
+    from donor_profiles import FIXED_PROFILES, occupant_profile, require, PINS, fingerprint
     import handling_catalog
     require(donor)
     independent=(fit or {}).get("private_handling_info",False)
-    overrides=handling_catalog.validate((fit or {}).get("handling_overrides",{}),independent,donor=donor)
+    from drive_profiles import choice as select_drive
+    from engine_audio import choice as select_audio
+    audio=select_audio(fit or {}, archive=archive, verify=True)
+    drive=select_drive(fit or {},donor)
+    overrides=handling_catalog.validate((fit or {}).get("handling_overrides",{}),independent,donor=drive)
     layout=(fit or {}).get("occupant_layout")
     occupant_profile(donor,layout)
-    if donor in FIXED_PROFILES and (info is None or catalog is None
+    if (donor in FIXED_PROFILES or donor not in PINS) and (info is None or catalog is None
             or (fit or {}).get("private_handling_info") is not True):
         raise ValueError("Additional donors require local vehicle info, catalog and private handling")
     if not model.isascii() or not model.isidentifier() or model.lower()!=model:
@@ -49,8 +56,13 @@ def build(source,archive,model,info=None,catalog=None,*,fit=None,donor="phoenix"
     sidecar=source/"automotive.json"
     if rows is None and sidecar.is_file():
         rows=json.loads(sidecar.read_text())
-    paint=native_paint(donor,rows,paint,catalog)
-    rgb=None
+    from body_colour import primary
+    rgb=primary(rows)
+    if rgb is not None:
+        if paint or not catalog:
+            raise ValueError("Native body colour requires its own compatible component catalogue")
+    else:
+        paint=native_paint(donor,rows,paint,catalog)
     if paint:
         from native_materials import srgb
         if not catalog or len(paint["linear_rgb"])!=3 or not all(0<=v<=1 for v in paint["linear_rgb"]):
@@ -85,6 +97,7 @@ def build(source,archive,model,info=None,catalog=None,*,fit=None,donor="phoenix"
             raise ValueError("Unsupported imported wheel assembly")
     from vehicle_fit import catalog_fit,uses_donor_rolling_parts
     native=catalog is not None and uses_donor_rolling_parts(assembly)
+    imported_mounts=catalog is not None and not native
     if native and not assembly and fit:
         fit=catalog_fit(fit)
     files={}
@@ -137,17 +150,37 @@ def build(source,archive,model,info=None,catalog=None,*,fit=None,donor="phoenix"
     exclude=(fit or {}).get("omit_visuals",[])
     if independent:
         from handling_info import clone
-        files[model+"_handlinginfo.zmt"]=clone(archive,model,donor)
+        files[model+"_handlinginfo.zmt"]=clone(archive,model,drive)
     years={model:fit["model_year"]} if fit and "model_year" in fit else {}
     localized={model:fit["native_labels"]} if fit and "native_labels" in fit else {}
-    table=extend(stock,model,donor=donor,imported_wheels={model:assembly} if assembly else {},localized=localized,years=years,handling={model} if independent else set(),layouts={model:layout},filters={model:exclude},classes={model:choice},vehicle_info=key,own_body=catalog is not None,early_info=early_info,paint_rgb=rgb,
-                 donor_wheels={model} if native else set())
+    circuits={model:imported["nativeLightCircuit"]} if catalog and "nativeLightCircuit" in imported else {}
+    lamps={model:imported["nativeLampLayout"]} if catalog and "nativeLampLayout" in imported else {}
+    palette={model:rgb} if rgb is not None and not paint else {}
+    colour_report={}
+    from body_attachments import replaced_body
+    import plate_carrier
+    source_plate=plate_carrier.requested(imported)
+    table=extend(stock,model,donor=donor,archive=archive,lighting=lamps,circuits=circuits,palette_colours=palette,space=colour_report,imported_wheels={model:assembly} if assembly else {},localized=localized,years=years,handling={model} if independent else set(),layouts={model:layout},filters={model:exclude},classes={model:choice},vehicle_info=key,own_body=catalog is not None,early_info=early_info,paint_rgb=rgb,
+                 replacement_bodies={model} if replaced_body(imported) else set(),
+                 source_plates={model} if source_plate else set(),
+                 donor_wheels={model} if native else set(),
+                 imported_mounts={model} if imported_mounts else set())
     manifest=dict(version=1,build="1.0.2.1",modelId=model,modelHash=f"{identity(model):016x}",
                   donor=donor,infoKey=f"{hash32(key or donor+'/vehicleinfostr'):08x}",
                   files={k:hashlib.sha256(v).hexdigest() for k,v in files.items()},
                   startupBody=hashlib.sha256(table).hexdigest())
+    if donor not in PINS:
+        manifest["donorFingerprint"]=fingerprint(donor)
+    if source_plate:
+        manifest["sourcePlateRevision"]=plate_carrier.REVISION
+    if circuits:
+        manifest["nativeLightCircuit"]=circuits[model]
+    if lamps:
+        manifest["nativeLampLayout"]=lamps[model]
     if native:
         manifest["donorWheelCatalog"]=1
+    elif imported_mounts:
+        manifest["importedWheelMounts"]=1
     if assembly:
         manifest["importedWheelAssembly"]=assembly
         if "wheelRenderJoints" in imported:
@@ -155,6 +188,8 @@ def build(source,archive,model,info=None,catalog=None,*,fit=None,donor="phoenix"
     if imported:
         if imported.get("occupantFit",{}).get("primitives"):
             manifest["steeringBound"]=True
+        if "deformationRevision" in imported:
+            manifest["deformationRevision"]=imported["deformationRevision"]
         if "meshletJointRevision" in imported:
             manifest["meshletJointRevision"]=imported["meshletJointRevision"]
         if imported.get("reference","Phoenix").lower()!=donor:
@@ -162,6 +197,9 @@ def build(source,archive,model,info=None,catalog=None,*,fit=None,donor="phoenix"
         if imported.get("configuration",{}).get("retain_donor_windows"):
             manifest["retainDonorWindows"]=True
         roles=imported.get("configuration",{}).get("panels",{})
+        if "nativeArticulation" in imported:
+            manifest["nativeArticulation"]=imported["nativeArticulation"]
+            roles=manifest["nativeArticulation"]["panels"]
         if roles:
             panels={}
             for suffix in ("","_hi","_mid"):
@@ -173,12 +211,20 @@ def build(source,archive,model,info=None,catalog=None,*,fit=None,donor="phoenix"
             manifest["panelSections"]=panels
     if localized:manifest["labelVersion"]=1
     if years:manifest["modelYear"]=years[model]
-    if independent:manifest.update(privateHandlingInfo=True,handlingRevision=2)
+    if independent:
+        from handling_info import owner_id
+        manifest.update(privateHandlingInfo=True,handlingRevision=2,handlingOwner=f"{owner_id(model):016x}")
+    if drive!=donor:manifest["handlingProfile"]=drive
+    if audio:manifest["nativeAudio"]=audio
     if overrides:manifest["handlingOverrides"]=overrides
     if exclude:manifest["omitVisuals"]=exclude
     if layout:manifest["occupantLayout"]=layout
     if choice is not None:manifest["vehicleClass"]=choice
-    if rgb is not None:manifest["paintRGB"]=rgb
+    if rgb is not None:
+        if paint:manifest["paintRGB"]=rgb
+        else:
+            manifest["bodyColour"]=rgb
+            manifest["factorySwatch"]=colour_report["paint"][model]
     if rows:
         manifest["materials"]=[dict(row,nativePart=slots.get(i) if paint else None)
                                for i,row in enumerate(rows)]

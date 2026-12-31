@@ -1,5 +1,68 @@
 # Changelog
 
+## v0.1.0-alpha.1 · First Public Alpha
+
+### Added
+
+- Windows x64 alpha package, versioned starter, signed update manifests, Preview and Stable channels, startup confirmation and a recoverable installation path.
+- Application, runner and vehicle repair views. Local diagnostics can be previewed, copied or saved as JSON or text.
+- Photo Studio, component inspection, material comparisons, lamp simulation and engine sound editing. The audio workflow builds on [#40](https://github.com/zexrox/vehicle-forge/pull/40).
+
+### Changed
+
+- Choose an installed runner by folder or executable. Setup separates local trust, available publisher evidence and compatibility.
+- Prefer a lightweight startup catalogue on compatible profiles. Keep managed startup and existing approved installations available.
+
+### Improved
+
+- Expanded automatic donor selection and part grouping, including [Qurt23’s component catalog](https://github.com/zexrox/vehicle-forge/pull/41). Broader donor class qualification continues in [#36](https://github.com/zexrox/vehicle-forge/issues/36).
+- Inspect imported paint variations, layered graphics, glass, hinges, seats and wheel assemblies. Preview and compiled-material checks remain separate.
+
+### Fixed
+
+- Preserve wheel details in lower tiers with the [contribution from sergiobuilds](https://github.com/zexrox/vehicle-forge/pull/42) alongside the existing envelope checks.
+- Pass rear lamp and switch information through motion review. Improve recovery for missing maps, dark body panels and incomplete wheel previews.
+
+### Performance
+
+- Reuse verified dependencies, prepared resources and compatible caches. Keep a second large startup archive off supported direct profiles.
+- Reuse scene uploads and reflection resources between camera movements.
+
+### Compatibility
+
+- Integrate Vise Forge 0.9.10-forge.19. Keep the original runner fallback. Inspect the selected Direct3D runtime and report missing files before launch.
+- See the [runner matrix](README.md#supported-runners) for the limits of each configuration.
+
+### Experimental features
+
+- Inferred geometry, multi-part imports, shared lamp surfaces, optional synthesized sound and newly discovered runners need comparison with the source model on the chosen host.
+
+### Known limitations
+
+- An installation or a matching hash cannot establish gameplay compatibility. Shared lighting, moving glass, deformation, LOD transitions and very large assets still need model-specific evaluation.
+- The package signature verifies Studio updates. Windows can still show an unknown publisher warning. See [security reporting](SECURITY.md).
+
+### Detailed alpha changes
+
+#### Studio materials, lighting and runner setup
+
+- Edit paint, compatible shader roles and texture assignments, compare against the original and inspect the compiled result per LOD. Try different finishes on selected surfaces without changing the imported model.
+- Compare daylight, HDR skies and wet roads, aim the sun with Shift + right drag and preview projected lights and animated signals. Camera drags leave the selection intact.
+- Carry supported material controls and emitter poses into vehicle builds. Prevent a second colour conversion from shifting amber lamp surfaces toward red. Studio identifies preview effects that have no verified native mapping.
+- Prepare standard LMB 0.8.1 from the installation root or bin, even alongside personal presets. A missing or changed original file now has a specific repair message and a retry action.
+
+#### Original Darner and runner updates
+
+- Prepare original Darner with Vise Forge and the shared private vehicle catalog. Detect the outer launcher, game location and settings, then isolate native files and session data.
+- Display separate runner compatibility and setup status. Check unknown releases against supported official sources or independently obtained checksums before allowing setup.
+- Recheck updated players in stages, keep installed packages and compatible caches, and restore the previous records on failure. Reject damaged direct installations instead of silently choosing a backup of the same executable.
+
+#### Local runner discovery and workspace moves
+
+- Recognize experimental and updated installations from local evidence. Show why a folder cannot be prepared and keep all launch checks in force.
+- Separate moving, copying, starting empty and reopening a library. Review previous workspaces, verify relocated metadata and remove empty managed directories only after confirmation.
+- Keep generated vehicle indexes, active project paths and private session checks aligned with the selected workspace. See [workspace recovery](docs/WORKSPACE.md#review-a-previous-location) and [runner scope](docs/RUNNER_PROFILES.md#recognition-and-compatibility).
+
 ## Source Developer Preview · Original runners and Vise Forge 0.9.10-forge.1
 
 - Show the [shared Microsoft runtime terms](docs/MICROSOFT-RUNTIME.txt) once per Windows user before the encoder check or Vise Forge download. Reopen them under **Help → Microsoft runtime terms**.

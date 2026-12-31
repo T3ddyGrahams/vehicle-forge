@@ -63,6 +63,66 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(ui.landing.list.topLevelItemCount(),2)
             self.assertTrue(any("unlinked" in ui.landing.list.topLevelItem(i).text(2) for i in range(2)))
 
+    def test_older_glass_hint_requires_a_linked_project(self):
+        from glass_attributes import STREAM_REVISION
+        from vehicle_runtime.studio_history import key_for
+        ui = self.ui
+        linked,other = self.root/"linked.vehicle",self.root/"other.vehicle"
+        for path in (linked,other):
+            save(path,dict(model="test_id",name="Test",source="test.glb"))
+        installed = self.root/"Installed"
+        manifest = installed/"test_id"/"package.json"
+        manifest.parent.mkdir(parents=True)
+        package = dict(modelId="test_id",identity=dict(version="1",name="Test",manufacturer="Forge"),
+                       nativeArticulation=dict(glassStreams=1))
+        save(manifest,package)
+        ui.packages = [package]
+        ui.package_states = {"test_id":"Installed"}
+        library = ui.landing
+        def select(path):
+            tree = library.list
+            items = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+            item, = (i for i in items if i.data(0,Qt.UserRole)[3]==path)
+            tree.setCurrentItem(item)
+            return library.detail.text()
+
+        with (patch("studio_library.project_paths",return_value=[linked,other]) as projects,
+              patch("studio_library.studio_history.owns",side_effect=lambda base,m,p,r:p==key_for(linked)),
+              patch.object(ui,"package_library",return_value=installed),
+              patch.object(ui,"open",return_value=True) as opened,
+              patch.object(ui,"build") as build):
+            library.reload()
+            ui.resize(760,410)
+            ui.show()
+            self.addCleanup(ui.hide)
+            self.app.processEvents()
+            self.assertNotIn("older glass",select(other))
+            self.assertIn("older glass",select(linked))
+            self.assertTrue(library.detail.isVisible())
+            self.assertIn("Update vehicle",library.detail.toolTip())
+            self.assertEqual(library.compile.text(),"Update vehicle")
+            opened.assert_not_called()
+            build.assert_not_called()
+            library.open.click()
+            opened.assert_called_once_with(linked)
+            build.assert_not_called()
+            library.compile.click()
+            build.assert_called_once_with(True)
+            for stream in (2,3):
+                package["nativeArticulation"] = dict(glassStreams=stream)
+                library.reload()
+                self.assertIn("older glass or lamp",select(linked))
+            for value in (None,True,0,"1",STREAM_REVISION,STREAM_REVISION+1):
+                with self.subTest(streams=value):
+                    package["nativeArticulation"] = {} if value is None else dict(glassStreams=value)
+                    library.reload()
+                    self.assertNotIn("older glass",select(linked))
+            package["nativeArticulation"] = dict(glassStreams=1)
+            projects.return_value = []
+            library.reload()
+            self.assertNotIn("older glass",select(None))
+            self.assertFalse(library.compile.isEnabled())
+
     def test_runner_exit_clears_session_and_reports_graphics_failure(self):
         from vehicle_runtime import package_status, runners, reference_host
         save(self.root/"studio-active.json",dict(pid=123,stamp=9))

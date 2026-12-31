@@ -208,3 +208,100 @@ class ImportRules(unittest.TestCase):
         materials(a)
         self.assertTrue(any("near-black" in i["cause"] for i in a.rows))
         self.assertEqual(a.doc["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"],[0,0,0,1])
+
+    def test_registered_checks_use_analysis_and_report_internal_failures(self):
+        import import_rules as rules
+        import inspect, tempfile
+        from pathlib import Path
+        self.assertIs(dict(rules.CHECKS)["motion.bindings"],rules.bindings)
+        for key, check in rules.CHECKS:
+            inspect.signature(check).bind(sample())
+        a=sample()
+        def bad(check):
+            raise TypeError("broken internal check")
+        with tempfile.TemporaryDirectory() as tmp, patch("project.workspace_paths.root",return_value=Path(tmp)), \
+                patch.object(rules,"CHECKS",[("motion.bindings", bad)]), \
+                patch.object(rules,"Analysis",return_value=a), \
+                patch.object(rules,"preflight",return_value=(None,None,[])), self.assertLogs("import_rules","ERROR"):
+            result=rules.analyze(dict(model="example"),{},b"")
+            self.assertIn("TypeError: broken internal check",(Path(tmp)/"error.log").read_text())
+        issue=result["issues"][0]
+        self.assertEqual(issue["severity"],"Blocking")
+        self.assertTrue(issue["internal"])
+        self.assertIsNone(issue["page"])
+        self.assertNotIn("broken internal check",str(issue))
+
+    def test_analysis_keeps_the_emitter_for_a_new_moving_section(self):
+        from import_rules import CHECKS
+        bindings=dict(CHECKS)["motion.bindings"]
+        a=sample()
+        a.key="motion.bindings"
+        a.selected_path="local"
+        a.blob=b""
+        a.doc.update(nodes=[dict(mesh=0)],materials=[{}],
+                     asset={"generator":"Vehicle Forge"},extras={"sourceModel":"source"},
+                     meshes=[dict(primitives=[dict(material=0,extras={"gta5LightChannel":7})])])
+        bones=[dict(name=n,index=i,parent=p) for i,(n,p) in
+               enumerate((("chassis",65535),("boot",0),("boot_mesh",1),("indicator_lr",0)))]
+        a.selected_reference={"drawable":{"skeleton":bones}}
+        row=dict(role="light",name="chip",notes=[],shader="5a693bbe")
+        a.data["materials"]=[row]
+        lamp=dict(material=0,yaw=180.,role="indicator",side="left")
+        data=dict(lamps={},all_emitters={"0:0:0":lamp},regions={"0:0:0":list(range(6))},
+                  rear={},manual={})
+        a.lights=data,dict(automotive=[row],materials=[{}]),{}
+        rig=SimpleNamespace(details={},warnings=[],selected={},joints={"trunk":"boot_mesh"},
+                            fixed_glass={(0,0):dict.fromkeys((3,4,5),"boot_mesh")})
+        cabin=dict(diagnostics={"warnings":[]},offsets={},primitives=[])
+        damage=SimpleNamespace(regions=dict.fromkeys(range(len(bones)),0))
+        with (patch("reference_fragment.ReferenceFragment"),
+              patch("deformation_lattice.DamageMap.from_stock",return_value=damage),
+              patch("articulation.plan",return_value=rig),
+              patch("occupant_pipeline.prepare",return_value=cabin),
+              patch("import_rules.beam_layout")):
+            bindings(a)
+        self.assertEqual(len(a.data["lampSwitches"]),2)
+        self.assertEqual(a.data["lampSwitches"]["0:0:0"]["joint"],"indicator_lr")
+        warning,=[r for r in a.rows if r["component"]=="Lighting"]
+        self.assertEqual(warning["severity"],"Warning")
+        self.assertEqual(warning["target"],("material",0))
+        self.assertIn("indicator_lr",warning["cause"])
+        self.assertEqual(list(data["all_emitters"]),["0:0:0"])
+
+    def test_bindings(self):
+        from import_rules import bindings,readiness
+        a=sample()
+        a.key="motion.bindings"
+        a.selected_path="local"
+        a.blob=b""
+        a.selected_reference={"drawable":{"skeleton":[]}}
+        a.data["materials"]=[{"role":"glass"}]
+        rig=SimpleNamespace(details={"boot":{"primitives":4}},warnings=["Door outside its damage region."])
+        cabin=dict(diagnostics={"warnings":["Steering pivot not isolated."]},offsets={},primitives=[])
+        self.assertEqual(readiness(a.rows)[0],"ready")
+        with patch("reference_fragment.ReferenceFragment"),patch("deformation_lattice.DamageMap.from_stock"),\
+                patch("articulation.plan",return_value=rig),patch("occupant_pipeline.prepare",return_value=cabin):
+            with patch("wheel_fit.resolve") as resolve:
+                bindings(a)
+                resolve.assert_not_called()
+            self.assertEqual(readiness(a.rows)[0],"review")
+            self.assertEqual(a.data["movingParts"],rig.details)
+            self.assertEqual(set(i["component"] for i in a.rows),{"Glass","Cabin","Moving parts","Native parts"})
+            a.p["config"].update(wheel_source="imported",wheels={"lf":{}})
+            with patch("wheel_fit.resolve",side_effect=ValueError("Duplicate wheel geometry")):
+                bindings(a)
+        self.assertEqual(readiness(a.rows)[0],"blocked")
+        self.assertTrue(any("Duplicate wheel" in i["cause"] and i["page"]==5 for i in a.rows))
+
+    def test_visibility_uses_alpha_mode_and_flags_missing_source_maps(self):
+        a=sample()
+        a.key="material.pbr"
+        a.doc.update(nodes=[dict(mesh=0,name="number_plate"),dict(mesh=1,name="dashboard")],
+                     meshes=[dict(primitives=[dict(material=i)]) for i in range(2)],
+                     extras=dict(missingTextures=["trim_detail"]),
+                     materials=[dict(name="panel",alphaMode=m,pbrMetallicRoughness=dict(baseColorFactor=[1,1,1,0]))
+                                for m in ("MASK","OPAQUE")])
+        materials(a)
+        self.assertEqual(a.data["plateMaterials"],[0])
+        self.assertTrue(any("trim_detail" in i["cause"] for i in a.rows))
+        self.assertEqual([i["target"] for i in a.rows if "alpha hides" in i["cause"]],[("material",0)])

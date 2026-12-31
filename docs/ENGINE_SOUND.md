@@ -1,16 +1,43 @@
-# Engine sound from engine data
+# Engine sound
 
-`engine_sound` gives an add-on its own engine sound without recordings. You describe the engine, the module calculates how it
-sounds and writes one small JSON file. A player outside the game turns live telemetry into that sound. It is an experimental,
-optional tool: the Studio, compiled packages and the vehicle runtime do not depend on it and do not change.
+## Native profiles in Studio
 
-This is external playback. It does not author native game audio, so both criteria of "Custom vehicle audio" in the
-[roadmap](../ROADMAP.md) stay open.
+Open **Engine Sound → In-game audio**. Use **Restore donor sound** for the game default or **Compare sounds…** for an independent native voice. The default may be generic for an independent model. Sound changes leave the structural donor, seats, gears and handling in place.
 
-## Create a sound
+Studio checks the original `audio.rpf` and `packs.rpf` metadata. The supported game build exposes 180 road profiles. Search by vehicle or effect route. Filter combustion, electric, dual, turbo, intake or supercharger routes and click a heading to sort. An audio route describes the sound configuration. It cannot establish the physical equipment on a car.
 
-Normal Studio setup requires no audio build, plugin, additional tools or sound files. Studio has no switch for this experiment.
-Native donor audio continues unchanged, including when a sound is missing or unsupported.
+The recommendation explains matches to the source reference, shared audio links, vehicle class and available drive data such as gears and inertia. Geometry has no weight. Tied candidates stay equal and a dash indicates missing information. Choose **Use profile**, save, compile and install, then restart through Vise Forge. **Use default sound** removes the choice on the next compile and install. The package stores the voice ID. Startup checks the names and both original vehicle indices before staging private audio metadata.
+
+## Listen and compare
+
+1. Select the profile and use **Open…** for short, authorized local vehicle effects. You can also choose a local directory in **Settings → Audio → Local engine samples**. Use the exact profile ID as a file stem or subfolder. For example, put `idle.wav` and `start.wav` in the subfolder named for that ID.
+2. Select a clip. **Play**, **Pause**, **Stop**, **Loop** and volume control the Studio preview. With several clips you can listen to two layers starting together at equal gain. The mix does not reproduce the game's scheduling.
+3. **Pin A** keeps one profile and its current layers for comparison. Select another clip or profile and use **Play A** and **Play B**. Choosing an audition clip never changes the vehicle. Only **Use profile** applies a voice.
+
+The supported archive reader identifies profiles and effect routes. It cannot supply an isolated recording for each voice or reconstruct the game's RPM, pitch and load transitions. A local recording is a listening reference. Without one you can still select every supported voice. There is no synthesized substitute for a missing recording. Local clip selections stay in the comparison window. Neither audio nor decoder paths enter the project or package.
+
+PCM WAV works directly. Choose **Settings → Audio → Choose FFmpeg…** only if you need supported XMA2 in WAVE or Ogg Opus. Review your installed program and confirm its identity. Studio checks that same executable again before decoding and uses memory pipes. If you update FFmpeg, select the new build again. Studio includes no FFmpeg executable or game recordings. Preview limits are 30 seconds, 32 MiB per file and 256 listed effects per profile.
+
+The optional reader also accepts compatible individual mono effects in exposed AWC banks. It reads PCM or asks the selected decoder for XMA2 or Opus. The Opus wrapper assumes 312 samples of encoder delay. Use original Ogg Opus or PCM WAV for accurate starts when a bank uses another delay. XMA2 support depends on the bank layout and the selected decoder. Encrypted, music and multichannel streaming banks are outside this preview path.
+
+Format references for the local reader include the [ViceRPF format notes](https://projects.ethanaldrich.net/vicerpf/FORMAT.txt.html), the [XMA2 header](https://docs.xbox.com/reference/audio/xma2defs/structs/xma2waveformatex), [Ogg pages](https://www.rfc-editor.org/rfc/rfc3533), [Opus packet duration](https://www.rfc-editor.org/rfc/rfc6716) and [Ogg Opus timing](https://www.rfc-editor.org/rfc/rfc7845).
+
+## Experimental engine sound in Studio
+
+Choose **Engine Sound → Qurt23 synth → Edit engine & preview…** for [Qurt23’s optional simulator](https://github.com/zexrox/vehicle-forge/pull/40). Each project keeps its native voice when switching modes. Undo and redo apply to the choice and accepted settings.
+
+- **Source** marks supported, unambiguous engine data in imported project metadata or glTF engine extras. Studio never treats a model name, gear count, top speed, drive force or engine inertia as a cylinder count or measured redline.
+- **Estimate** marks a starting value. With no engine data, the editable starting point is an inline four, 2 L and 6,500 RPM. Missing displacement is estimated at 0.5 L per cylinder. Qurt23’s engine model supplies the other defaults. **Project** marks values that differ from source and automatic settings. **Reset to source and estimates** restores these inputs. Cancel leaves the project unchanged.
+- Windows preview uses the optional local engine_synth library. Start at low volume. You can change RPM and throttle, accelerate, decelerate, return to idle or switch listening position while playing. Changing engine parameters stops playback. Start again to hear the updated engine. The interactive draft runs before the slower torque and loudness calibration used by the command-line tool.
+- Save, compile and install to store a validated engine recipe with this vehicle. **Inspect compiled dependencies** checks the installed recipe and native selection. Switching back to **In-game audio** keeps the editable engine settings in the project and omits the recipe from subsequent packages.
+
+The scope shows samples sent to the output, current playback state, peak and RMS in dBFS and clipping. The synthesis view also shows RPM. Use the scope menu to adjust time and display gain or switch to spectrum or peak hold. Display gain leaves playback volume unchanged.
+
+**In-game synthesis is experimental.** The session requires a verified Vise Forge audio interface, supported voice routes and an available output device. The native voice remains the fallback. A Studio preview alone cannot confirm in-game replacement. The separate historical telemetry experiment below needs its own development plugin. Neither ordinary Studio playback nor the embedded route requires that experiment.
+
+## Create a calibrated sound outside Studio
+
+The optional command-line tool accepts the saved project, an exported vehicle archive, or the installed `package.json` of a vehicle containing an experimental engine recipe. It writes one small sound file without recorded samples. Normal Studio use and donor playback need no audio build tools.
 
 For offline synthesis, activate a Python environment with the existing NumPy and mmh3 dependencies. The optional build
 requires CMake 3.20+ and a C++20 compiler. In an x64 Windows developer shell run
@@ -23,9 +50,7 @@ ctest --test-dir build/runtime -C Release --output-on-failure
 
 For Linux omit `-A x64` and pass `-DCMAKE_BUILD_TYPE=Release`. Live playback requires Windows.
 
-Use a separate JSON request with the installed add-on's exact `model` and a `config.engine` object, or edit a copy of the
-project. Keep sound files outside the installation. Studio does not author these fields or bundle this external sound in the
-vehicle package. Cylinders, displacement and redline are required. The output lists estimates for omitted engine data
+Alternatively, use a separate JSON request with the installed add-on's exact `model` and a `config.engine` object. Keep generated sound files outside the installation. Cylinders, displacement and redline are required. The output lists estimates for omitted engine data
 and for gear ratios, limiter, start and RPM scale. A sample request follows.
 
 ~~~json

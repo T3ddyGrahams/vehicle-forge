@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <cstring>
 #include <vector>
-#ifdef _WIN32
+#if defined(VF_EMBEDDED_SOUND)
+#define API extern "C"
+#elif defined(_WIN32)
 #define API extern "C" __declspec(dllexport)
 #else
 #define API extern "C" __attribute__((visibility("default")))
@@ -415,3 +417,7 @@ API void ess_render(void* e, const Input* q, int n, float* out, float* stems) { 
 API void ess_meters(void* e, double* m) { std::memcpy(m, ((Engine*)e)->meter, 72); }
 API void ess_trace(void* e, float* t) { auto& v = ((Engine*)e)->trace; std::memcpy(t, v.data(), v.size() * 4); }      // cylinder 1: angle, pressure, exhaust and intake flow, port pressures
 API int ess_sizes(int which) { return which ? (int)sizeof(Input) : (int)sizeof(Params); }
+
+#if defined(VF_EMBEDDED_SOUND)
+#include "live_voice.inl"
+#endif

@@ -4,6 +4,8 @@ import struct
 
 import numpy as np
 
+from glb_geometry import MAX_GEOMETRY_BYTES
+
 
 class SceneOutput:
     def __init__(self):
@@ -14,7 +16,10 @@ class SceneOutput:
 
     def view(self, data):
         blob = self.blob
-        blob.extend(bytes(-len(blob) % 4))
+        padding = -len(blob) % 4
+        if 28 + len(blob) + padding + len(data) > MAX_GEOMETRY_BYTES:
+            raise ValueError("Combined geometry and textures exceed the supported GLB size of 1 GiB.")
+        blob.extend(bytes(padding))
         views = self.doc["bufferViews"]
         views.append(dict(buffer=0, byteOffset=len(blob), byteLength=len(data)))
         blob.extend(data)
@@ -35,6 +40,8 @@ class SceneOutput:
         doc["buffers"]=[dict(byteLength=len(blob))]
         header=json.dumps(doc,separators=(",",":"),allow_nan=False).encode()
         header+=b" "*(-len(header)%4)
+        if 28 + len(header) + len(blob) > MAX_GEOMETRY_BYTES:
+            raise ValueError("The complete scene exceeds the supported GLB size of 1 GiB.")
         with destination.open("xb") as stream:
             stream.write(struct.pack("<4sIII4s",b"glTF",2,28+len(header)+len(blob),len(header),b"JSON"))
             stream.write(header)

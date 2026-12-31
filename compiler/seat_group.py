@@ -30,7 +30,8 @@ def steering_instance(doc,cfg):
 def steering_primitives(doc,data,cfg):
     """The same original primitive selectors are used on every native LOD."""
     from steering_geometry import selection
-    return set(selection(doc,data,cfg)[0])
+    from grip_regions import Owners
+    return Owners(selection(doc,data,cfg)[0])
 
 
 def steering_component(doc,data,cfg):
@@ -95,11 +96,10 @@ def yaw_matrix(degrees):
     return np.array([[c,s,0],[-s,c,0],[0,0,1.]])
 
 
-def translate(section, bones, offsets, base, steering=None, steering_rotation=None, seat_yaws=None, automatic_limit=None):
+def translate(section, bones, offsets, base, steering=None, steering_rotation=None, seat_yaws=None, automatic_limit=None, *, mounts=None):
     from reference_fragment import FragmentView
     from joint_pose import translate as translate_joints
-    names={"left":("seat_dside_f","seat_base_lf"),
-           "right":("seat_pside_f","seat_base_rf")}
+    from occupant_rig import front_joints
     def limit(key):
         value=(automatic_limit or {}).get(key,.35)
         if not isinstance(value,(int,float)) or not np.isfinite(value) or value<0:
@@ -111,13 +111,9 @@ def translate(section, bones, offsets, base, steering=None, steering_rotation=No
         delta=np.asarray(xyz,dtype=float)
         if delta.shape!=(3,) or not np.isfinite(delta).all() or np.linalg.norm(delta)>limit(side):
             raise ValueError("Seat offset outside test envelope")
-        group=[]
-        for name in names[side]:
-            matches=[b for b in bones if b["name"]==name]
-            if len(matches)!=1:raise ValueError(f"Missing or ambiguous seat joint {name}")
-            group.append(matches[0])
-        if group[0]["parent"]!=group[1]["parent"]:
-            raise ValueError("Seat marker and seat base do not share the verified mover")
+        group=front_joints(bones,side)
+        if not group:
+            raise ValueError(f"No independent or unambiguous seat joint for {side}")
         yaw=(seat_yaws or {}).get(side,0)
         turn=yaw_matrix(yaw)
         pivot=np.asarray(group[0]["pivot"])
@@ -133,7 +129,13 @@ def translate(section, bones, offsets, base, steering=None, steering_rotation=No
             raise ValueError("Steering target outside test envelope")
         positions["steeringwheel"]=target
     fragment=FragmentView(bytearray(section),b"")
-    translate_joints(fragment,bones,positions)
+    if mounts:
+        # All children retain their relative coordinates. Explicit seat and
+        # wheel targets are absolute, so they do not get a second offset.
+        positions.update({name: np.asarray(target) for name, target in mounts.items()})
+        translate_joints(fragment, bones, positions, allow_child=lambda parent, child: True)
+    else:
+        translate_joints(fragment,bones,positions)
     from joint_pose import rotate_leaf
     for name,rotation in rotations.items():rotate_leaf(fragment,bones,name,rotation)
     if steering_rotation is not None:

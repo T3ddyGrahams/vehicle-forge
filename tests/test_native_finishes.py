@@ -56,7 +56,11 @@ class NativeFinishTests(unittest.TestCase):
             self.assertEqual(payload[1], bytes.fromhex("4b0000ef")*3)
             self.assertEqual(payload[12],bytes.fromhex("9880803f")*3)
             self.assertEqual(payload.keys(),channels.keys())
-            self.assertNotEqual(payload[1],finish_streams(channels,"gloss",3)[1])
+            body=finish_streams(channels,"gloss",3)
+            self.assertEqual(body[1],bytes.fromhex("ed0000e0")*3)
+            self.assertEqual(body[12],bytes.fromhex("4080ff3f")*3)
+            self.assertNotEqual(body[1],payload[1])
+            self.assertEqual(finish_streams(channels,"primary",1)[1],bytes.fromhex("ffffff00"))
         with self.assertRaises(ValueError):
             finish_streams({},"rim",1)
 

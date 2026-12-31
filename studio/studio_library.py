@@ -1,21 +1,23 @@
 """Local project index. Installed packages never substitute for editable sources."""
-import os
 import sys
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QSize
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTreeWidget,
-    QTreeWidgetItem, QHeaderView, QLineEdit, QComboBox, QMessageBox, QSizePolicy, QScrollArea)
+    QTreeWidgetItem, QHeaderView, QLineEdit, QComboBox, QMessageBox, QSizePolicy,
+    QScrollArea, QBoxLayout, QPushButton, QToolButton)
 
 from project import workspace_paths, HOME, package_storage, load
+from glass_attributes import STREAM_REVISION
 from vehicle_runtime import library, runners, studio_history
 from vehicle_runtime.package_status import revision
 from project_library import thumbnail_name
 from vehicle_runtime.platform_support import open_path
-from workspace import text, button, icon
-from design import XS, S, M, L, XL, ICON, LARGE
+from workspace import WorkspacePages, text, button
+from editor_widgets import Caption
+from design import COLORS, XS, S, M, L, XL, ICON, icon
 
 
 def describe(p):
@@ -52,40 +54,103 @@ def heading(label, role="head"):
     return w
 
 
+class ActionStrip(QWidget):
+    """Keep related commands together when the library gets narrow."""
+    def __init__(self):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.row = QHBoxLayout(self)
+        self.row.setSpacing(S)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.left = QHBoxLayout()
+        self.right = QHBoxLayout()
+        for group in (self.left, self.right):
+            group.setSpacing(S)
+            self.row.addLayout(group)
+
+    def reflow(self):
+        margins = self.row.contentsMargins()
+        needed = (self.left.minimumSize().width() + self.right.minimumSize().width()
+                  + self.row.spacing() + margins.left() + margins.right())
+        direction = QBoxLayout.TopToBottom if self.width() < needed else QBoxLayout.LeftToRight
+        if self.row.direction() != direction:
+            self.row.setDirection(direction)
+            self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.reflow()
+
+    def event(self, event):
+        if event.type() == QEvent.LayoutRequest and hasattr(self, "right"):
+            self.reflow()
+        return super().event(event)
+
+
+class VehicleList(QTreeWidget):
+    """Give the vehicle name priority over metadata on compact displays."""
+    def __init__(self):
+        super().__init__()
+        self.setRootIsDecorated(False)
+        self.setObjectName("library")
+        self.setIconSize(QSize(56, 35))
+        self.setHeaderLabels(["Vehicle", "Source", "Status", "Last modified"])
+        self.setAccessibleName("Vehicle library")
+        self.setAlternatingRowColors(True)
+        self.setUniformRowHeights(True)
+        self.setStyleSheet("QTreeWidget#library::item {padding:4px 8px}")
+        # The table and rail already own their vertical scrolling. Reserving
+        # their full size hints would push the actions off a short screen.
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.setMinimumHeight(96)
+        self.setTextElideMode(Qt.ElideRight)
+        header = self.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        for i in (1, 2, 3):
+            header.setSectionResizeMode(i, QHeaderView.Fixed)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width = self.viewport().width()
+        fm = self.fontMetrics()
+        source = fm.horizontalAdvance("GTA V Enhanced") + XL
+        date = fm.horizontalAdvance("30 Sep 2026  18:58") + XL
+        self.setColumnHidden(3, width < source + date + 460)
+        self.setColumnHidden(1, width < source + 318)
+        self.setColumnWidth(1, source)
+        self.setColumnWidth(2, min(242, max(120, width // 3)))
+        self.setColumnWidth(3, date)
+
+
 class DropArea(QWidget):
-    """Paint the prompt on the receiver so the icon and text accept identical drops."""
+    """The icon and caption belong to the same drop receiver."""
     def __init__(self, ui):
         super().__init__()
         self.ui, self.hover = ui, False
         self.setAcceptDrops(True)
         self.setAccessibleName("Drop vehicle here")
-        self.setToolTip("Drop one vehicle folder, archive, GLB, glTF or OBJ file.")
+        self.setToolTip("Drop one project, vehicle folder, archive, GLB, glTF or OBJ file.")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.setMinimumHeight(36)
+        self.setMinimumHeight(42)
+        self.setMaximumHeight(120)
 
     def paintEvent(self, event):
         from PySide6.QtGui import QPainter, QPen, QColor
-        from PySide6.QtCore import QRectF, QPointF
+        from PySide6.QtCore import QRectF
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        c = QColor("#70dec9" if self.hover else "#93abb8")
-        w, h = min(self.width()-6, max(140,self.fontMetrics().horizontalAdvance("Drop vehicle here")+12)), min(180,self.height()-4)
-        x, y = self.width()/2, self.height()/2
-        border = QRectF(x-w/2,y-h/2,w,h)
-        p.setPen(QPen(c,1.5,Qt.DashLine))
+        tint = COLORS["accent" if self.hover else "muted"]
+        border = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setPen(QPen(QColor(tint if self.hover else COLORS["edge"]), 1, Qt.DashLine))
         if self.hover:
-            p.setBrush(QColor(48,170,155,35))
-        p.drawRoundedRect(border,12,12)
-        p.setPen(QPen(c,2.4,Qt.SolidLine,Qt.RoundCap,Qt.RoundJoin))
-        size = min(23.,(h-34)/3.)
-        if size>7:
-            top = y-size-10
-            p.drawLine(QPointF(x,top), QPointF(x,top+size*1.35))
-            for direction in (-1,1):
-                p.drawLine(QPointF(x,top+size*1.35),QPointF(x+direction*size*.53,top+size*.81))
-            p.drawPolyline([QPointF(x+dx*size,top+dy*size) for dx,dy in
-                            [(-.9,1.39),(-.9,1.85),(.9,1.85),(.9,1.39)]])
-        p.drawText(border.adjusted(0,size*2+12 if size>7 else 0,0,0),Qt.AlignCenter,"Drop vehicle here")
+            p.setBrush(QColor(COLORS["selected"]))
+        p.drawRoundedRect(border, XS, XS)
+        p.setPen(QColor(tint))
+        if self.height() >= 70:
+            icon("import", tint, XL).paint(p, (self.width()-XL)//2, self.height()//2-XL, XL, XL)
+            border.adjust(0, XL+XS, 0, 0)
+        p.drawText(border, Qt.AlignCenter, "Drop vehicle here")
         p.end()
 
     def dragEnterEvent(self, event):
@@ -105,127 +170,251 @@ class DropArea(QWidget):
         self.ui.dropEvent(event)
 
 
+def command(box, title, action, glyph, hint, *, role=""):
+    control = button(box, title, action)
+    if role:
+        control.setObjectName(role)
+    control.setIcon(icon(glyph, COLORS["dark" if role == "primary" else "ink"], ICON))
+    control.setIconSize(QSize(ICON, ICON))
+    control.setToolTip(hint)
+    return control
+
+
 class StudioLibrary(QWidget):
     def __init__(self, ui):
         super().__init__()
         self.ui = ui
+        self.system = None
+        self.preview = None
+        self.rows = []
+        self.notice = ""
+        self.notice_details = ""
+        self.example_path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))/"examples/kiri86/kiri86.vehicle"
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        header = QHBoxLayout()
-        header.setSpacing(S)
-        header.setContentsMargins(24, 16, 24, 16)
-        logo = QLabel()
-        logo.setPixmap(ui.windowIcon().pixmap(LARGE, LARGE))
-        header.addWidget(logo)
-        title = QVBoxLayout()
-        title.addWidget(heading("Vehicle Forge", "hero"))
-        self.context = text("")
-        self.context.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        title.addWidget(self.context)
-        header.addLayout(title, 1)
-        for label, fn, glyph in [("Launch game", ui.launch_game, 0xe768), ("Settings", ui.settings_dialog, 0xe713)]:
-            button(header, label, fn).setIcon(icon(glyph))
-        outer.addLayout(header)
+        self.toolbar = self._toolbar()
+        outer.addWidget(self.toolbar)
         body = QHBoxLayout()
         body.setSpacing(0)
         outer.addLayout(body, 1)
+        body.addWidget(self._navigation())
+        self.pages = WorkspacePages()
+        self.pages.addWidget(self._library())
+        body.addWidget(self.pages, 1)
+
+    def _toolbar(self):
+        from import_dialog import auto_import
+        bar = ActionStrip()
+        bar.setObjectName("viewBar")
+        bar.setAttribute(Qt.WA_StyledBackground)
+        bar.row.setContentsMargins(S, S, S, S)
+        bar.row.setSpacing(XS)
+        bar.left.setSpacing(XS)
+        self.runner = command(bar.left, "Runner setup", self.configure_runner, "build",
+                              "Choose the app that runs your game. You can edit offline.")
+        def arrow():
+            marker = QLabel()
+            marker.setPixmap(icon("chevron-right", COLORS["dim"], M).pixmap(M, M))
+            marker.setFixedWidth(M)
+            bar.left.addWidget(marker)
+
+        arrow()
+        self.game = command(bar.left, "Game folder", self.configure_game, "folder",
+                            "Choose your game folder if Studio couldn't find it.")
+        arrow()
+        self.import_vehicle = command(bar.left, "Import vehicle", lambda: auto_import(self.ui), "import",
+                                      "Choose a model or archive. Studio finds a vehicle to supply the moving parts.",
+                                      role="primary")
+        bar.left.addStretch()
+        self.settings = command(bar.right, "Settings", self.ui.settings_dialog, "settings",
+                                "Manage your workspace, saved runners and Studio preferences.")
+        self.launch = command(bar.right, "Launch game", self.ui.launch_game, "play",
+                              "Play with installed vehicles. Install your latest edits first.")
+        return bar
+
+    def _navigation(self):
         rail = QWidget()
         rail.setObjectName("rail")
-        rail.setMinimumWidth(222)
+        rail.setStyleSheet("QWidget#rail QPushButton {padding:5px 8px}")
         actions = QVBoxLayout(rail)
-        actions.setContentsMargins(L, XL, L, L)
-        actions.setSpacing(8)
-        rail_scroll = QScrollArea()
-        rail_scroll.setWidgetResizable(True)
-        rail_scroll.setWidget(rail)
-        body.addWidget(rail_scroll)
-        actions.addWidget(heading("PROJECTS", "eyebrow"))
-        def link(label, fn, glyph, primary=False):
-            b = button(actions, label, fn, primary)
-            b.setIcon(icon(glyph, "#092c2b" if primary else "#70dec9"))
-            b.setIconSize(QSize(ICON, ICON))
-            if not primary:
-                b.setObjectName("ghost")
-            return b
-        from import_dialog import auto_import
-        link("Import vehicle", lambda: auto_import(ui), 0xe8b5, True)
-        self.resume = link("Resume editing", lambda: ui.stack.setCurrentIndex(0), 0xe72a)
-        link("Open project…", ui.open_file, 0xe8e5)
-        link("New project…", ui.wizard, 0xe710)
-        actions.addSpacing(L)
-        actions.addWidget(heading("LIBRARY", "eyebrow"))
-        link("All vehicles", lambda: (self.show_library(), self.query.clear(), self.filter.setCurrentIndex(0)), 0xe80f)
-        link("Installed vehicles", self.show_installed, 0xe7b8)
-        link("Recover autosave…", ui.recover, 0xe777)
-        self.drop_target = DropArea(ui)
+        actions.setContentsMargins(M, S, M, S)
+        actions.setSpacing(XS)
+
+        def link(title, action, glyph, hint):
+            return command(actions, title, action, glyph, hint, role="ghost")
+
+        actions.addWidget(heading("Workspace"))
+        self.resume = link("Resume editing", lambda: self.ui.stack.setCurrentIndex(0), "chevron-right",
+                           "Return to the open vehicle with your current edits.")
+        link("Open project…", self.ui.open_file, "open", "Open a saved vehicle project.")
+        link("New project…", self.ui.wizard, "new", "Start a new project from a GLB or glTF model.")
+        link("Recover autosave…", self.ui.recover, "reset", "Open a backup as a new document.")
+        actions.addSpacing(M)
+        actions.addWidget(heading("Library"))
+        self.all_button = link("All vehicles", self.show_all, "overview", "Show all projects, builds and installed vehicles.")
+        self.recent_button = link("Recent projects", self.show_recent, "undo", "Find projects you recently opened.")
+        self.installed_button = link("Installed vehicles", self.show_installed, "cube",
+                                     "See installed vehicles and pending changes for the selected runner.")
+        self.drop_target = DropArea(self.ui)
+        actions.addSpacing(S)
         actions.addWidget(self.drop_target, 1)
-        self.system_button = link("System", self.show_system, 0xe7ef)
-        self.system_button.setCheckable(True)
-        self.system_button.setStyleSheet("QPushButton:checked {background:#19423f;color:#70dec9}")
-        link("Runner setup", ui.runner_dialog, 0xe713)
-        link("Quick start", ui.guide, 0xe82d)
-        rail_scroll.setFixedWidth(max(rail.minimumWidth(), actions.minimumSize().width())+14)
-        area = QVBoxLayout()
-        area.setContentsMargins(20, 18, 20, 16)
-        area.setSpacing(12)
-        from PySide6.QtWidgets import QStackedWidget
-        self.pages = QStackedWidget()
-        self.system = None
-        library_page = QWidget()
-        library_page.setLayout(area)
-        self.pages.addWidget(library_page)
-        body.addWidget(self.pages, 1)
-        self.title = heading("Vehicle library")
-        area.addWidget(self.title)
-        self.example_path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))/"examples/kiri86/kiri86.vehicle"
-        self.preview = None
-        self.area = area
-        line = QHBoxLayout()
+        actions.addStretch()
+        self.system_button = link("System", self.show_system, "diagnostics", "Check local tools and runtime requirements.")
+        link("Quick start", self.ui.guide, "info", "Follow the steps from importing a model to driving it in the game.")
+        from application_panel import updates, initial_version
+        self.update_info = self.update_request = None
+        self.update_button = link("Check for Updates", lambda: updates(self.ui, initial=self.update_info),
+                                  "reset", "Review Studio releases")
+        self.version = heading(initial_version(), "muted")
+        actions.addWidget(self.version)
+        for control in self._navigation_buttons():
+            control.setCheckable(True)
+            control.setStyleSheet("QPushButton:checked {background:%(selected)s;color:%(active)s}" % COLORS)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(rail)
+        scroll.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Ignored)
+        scroll.setFixedWidth(max(212, actions.minimumSize().width() + L))
+        return scroll
+
+    def show_update(self, info=None, *, request=None):
+        """Keep the original sidebar action and its tab position across all states."""
+        self.update_info, self.update_request = info, request
+        control = self.update_button
+        available = info is not None
+        checking = request is not None
+        title = "New Update Available" if available else "Checking for Updates..." if checking else "Check for Updates"
+        control.setText(title)
+        control.setAccessibleName(title)
+        control.setToolTip("Review "+info["tag"] if available else title if checking else "Review Studio releases")
+        control.setEnabled(not checking)
+        role = "primary" if available else "ghost"
+        if control.objectName() != role:
+            control.setObjectName(role)
+            # Studio's import glyph is the downward arrow over a download tray.
+            control.setIcon(icon("import" if available else "reset", COLORS["dark" if available else "ink"], ICON))
+            control.style().unpolish(control)
+            control.style().polish(control)
+            control.update()
+
+    def _navigation_buttons(self):
+        return self.all_button, self.recent_button, self.installed_button, self.system_button
+
+    def _update_navigation(self):
+        choice = self.filter.currentIndex()
+        index = 3 if self.pages.currentIndex() else choice if choice in (1, 2) else 0
+        for i, control in enumerate(self._navigation_buttons()):
+            control.setChecked(i == index)
+
+    def _library(self):
+        page = QWidget()
+        self.area = area = QVBoxLayout(page)
+        area.setContentsMargins(L, M, L, M)
+        area.setSpacing(M)
+        top = QHBoxLayout()
+        self.title = heading("Vehicle library", "hero")
+        top.addWidget(self.title)
+        self.total = heading("", "muted")
+        top.addWidget(self.total)
+        self.context = Caption(style="muted")
+        self.context.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        top.addWidget(self.context, 1)
+        self.issue = QLabel()
+        self.issue.setPixmap(icon("warning", COLORS["issue"], ICON).pixmap(ICON, ICON))
+        top.addWidget(self.issue)
+        area.addLayout(top)
+        self.intro = text("")
+        self.intro.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        area.addWidget(self.intro)
+
+        self.search_bar = ActionStrip()
         self.query = QLineEdit()
-        self.query.setPlaceholderText("Search by vehicle, model ID or source")
+        self.query.addAction(icon("search", COLORS["muted"], L), QLineEdit.LeadingPosition)
+        self.query.setPlaceholderText("Search vehicles")
+        self.query.setAccessibleName("Search vehicles")
+        self.query.setToolTip("Search by vehicle name, model ID or source format.")
         self.query.setClearButtonEnabled(True)
+        for control in self.query.findChildren(QToolButton):
+            control.setObjectName("tool")
+        self.query.setMinimumWidth(128)
         self.filter = QComboBox()
+        self.filter.setAccessibleName("Show vehicles")
         self.filter.addItems(["All vehicles", "Recent projects", "Installed", "GLB / glTF", "GTA V", "Compiled"])
+        self.filter.setToolTip("Choose which vehicles appear in this library.")
         self.order = QComboBox()
+        self.order.setAccessibleName("Sort vehicles")
         self.order.addItems(["Last modified", "Name A–Z", "Source type"])
-        line.addWidget(self.query, 1)
-        line.addWidget(self.filter)
-        line.addWidget(self.order)
-        area.addLayout(line)
-        self.list = QTreeWidget()
-        self.list.setRootIsDecorated(False)
-        self.list.setObjectName("library")
-        self.list.setIconSize(QSize(56, 35))
-        self.list.setHeaderLabels(["Vehicle", "Source", "Local status"])
-        self.list.setAccessibleName("Vehicle library")
-        h = self.list.header()
-        h.setStretchLastSection(False)
-        h.setSectionResizeMode(0, QHeaderView.Stretch)
-        for i in (1, 2):
-            h.setSectionResizeMode(i, QHeaderView.ResizeToContents)
+        self.order.setToolTip("Sort by modification time, name or source type.")
+        self.search_bar.left.addWidget(self.query, 1)
+        self.search_bar.right.addWidget(self.filter)
+        self.search_bar.right.addWidget(self.order)
+        area.addWidget(self.search_bar)
+        self.list = VehicleList()
         area.addWidget(self.list, 1)
-        self.example = button(area, "Explore the Kiri '86 example", self.open_example)
-        self.example.setIcon(icon(0xe804))
+        self.empty = QWidget()
+        empty = QVBoxLayout(self.empty)
+        empty.setSpacing(S)
+        empty.addStretch()
+        self.empty_message = heading("", "head")
+        self.empty_message.setAlignment(Qt.AlignCenter)
+        self.empty_message.setWordWrap(True)
+        empty.addWidget(self.empty_message)
+        self.clear = QPushButton("Clear filters")
+        self.clear.setToolTip("Show the full library and clear the search box.")
+        self.clear.clicked.connect(self.show_all)
+        empty.addWidget(self.clear, 0, Qt.AlignCenter)
+        empty.addStretch()
+        area.addWidget(self.empty, 1)
+        self.example_bar = QWidget()
+        sample = QHBoxLayout(self.example_bar)
+        sample.setContentsMargins(0, 0, 0, 0)
+        sample.setSpacing(L)
+        self.sample_name = heading("Example project", "panelTitle")
+        sample.addWidget(self.sample_name)
+        sample.addWidget(Caption("Drag to rotate. Scroll to zoom.", "muted"), 1)
+        self.example = command(sample, "Open example", self.open_example, "open",
+                               "Explore this sample project before importing your own vehicle.")
+        area.addWidget(self.example_bar)
+
         self.detail = text("")
-        self.detail.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred)
+        self.detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
         area.addWidget(self.detail)
-        row = QHBoxLayout()
-        area.addLayout(row)
-        self.folder = button(row, "Show files", self.show_files)
-        self.reinstall = button(row,"Install build…",self.reinstall_selected)
-        self.remove = button(row, "Remove…", self.uninstall)
-        self.remove.setObjectName("remove")
+        self.commands = ActionStrip()
+        area.addWidget(self.commands)
+        row = self.commands.left
+        self.folder = command(row, "Show files", self.show_files, "folder", "Open the project or package folder.")
+        self.reinstall = command(row, "Install build…", self.reinstall_selected, "build",
+                                 "Install a saved build after reviewing it.")
+        self.remove = command(row, "Remove…", self.uninstall, "trash",
+                              "Remove the installed vehicle after confirmation. Your editable project is kept.",
+                              role="remove")
         row.addStretch()
-        self.compile = button(row, "Compile && Install", lambda: self.edit(True))
-        self.open = button(row, "Open project", self.edit, True)
+        row = self.commands.right
+        row.addStretch()
+        self.compile = command(row, "Compile && Install", lambda: self.edit(True), "cube",
+                               "Open the project, check it, then build and install it for the selected runner.")
+        self.open = command(row, "Open project", self.edit, "open", "Continue editing the selected source project.",
+                            role="primary")
         self.list.itemActivated.connect(lambda *_: self.edit())
         self.list.currentItemChanged.connect(self.selected)
         self.query.textChanged.connect(self.populate)
         self.filter.currentIndexChanged.connect(self.populate)
         self.order.currentIndexChanged.connect(self.populate)
-        self.rows = []
+        return page
+
+    def _configure(self, dialog):
+        if self.ui.proc or getattr(self.system, "job", None) or getattr(self.ui, "reading", False):
+            self.ui.statusBar().showMessage("Wait for the current task before changing setup.", 5000)
+            return
+        dialog()
+
+    def configure_runner(self):
+        self._configure(self.ui.runner_dialog)
+
+    def configure_game(self):
+        self._configure(self.ui.prepare_references)
 
     def open_example(self):
         self.ui.open(self.example_path)
@@ -237,24 +426,28 @@ class StudioLibrary(QWidget):
             from project import read_geometry_source
             from automotive import plan
             try:
+                name = describe(load(self.example_path))[0]
                 doc, blob = read_geometry_source(self.example_path.with_suffix(".glb"))
                 parts, _ = scene(doc, blob, {}, 0)
                 rows = plan(doc, {})
-            except (OSError, KeyError, ValueError, IndexError, TypeError):
-                self.example.hide()
-                return
-            self.preview = View()
-            self.preview.setMinimumSize(240, 150)
-            self.preview.set_source(self.example_path.with_suffix(".glb"),doc,blob)
-            self.preview.parts, self.preview.rows = parts, rows
-            self.preview.setToolTip("Drag to orbit · Scroll to zoom · Double-click to frame")
-            self.area.insertWidget(1, self.preview, 1)
+            except (OSError, KeyError, ValueError, IndexError, TypeError, AttributeError):
+                available = False
+            else:
+                self.sample_name.setText(name)
+                self.preview = View()
+                self.preview.setMinimumSize(240, 130)
+                self.preview.set_source(self.example_path.with_suffix(".glb"),doc,blob)
+                self.preview.parts, self.preview.rows = parts, rows
+                self.preview.setAccessibleName("Example vehicle preview")
+                self.preview.setToolTip("Drag to rotate. Scroll to zoom. Double-click to fit.")
+                self.area.insertWidget(2, self.preview, 1)
         if self.preview is not None:
             self.preview.setVisible(available)
-        self.example.setVisible(available)
-        self.title.setText("Kiri '86   /   Example project" if available else "Vehicle library")
-        for control in (self.list, self.query, self.filter, self.order, self.folder, self.reinstall, self.remove, self.compile, self.open):
-            control.setVisible(not available)
+        self.example_bar.setVisible(available)
+        self.intro.setVisible(bool(self.intro.text()))
+        self.search_bar.setVisible(not empty)
+        self.total.setVisible(not empty)
+        self.title.setText("Import your first vehicle" if empty else "Vehicle library")
 
     def show_system(self):
         if self.system is None:
@@ -263,28 +456,55 @@ class StudioLibrary(QWidget):
             self.pages.addWidget(self.system)
         else:
             self.system.refresh()
-        self.system_button.setChecked(True)
         self.pages.setCurrentWidget(self.system)
+        self._update_navigation()
 
     def show_library(self):
         self.pages.setCurrentIndex(0)
-        self.system_button.setChecked(False)
+        self._update_navigation()
+
+    def _select_filter(self, index):
+        self.show_library()
+        with QSignalBlocker(self.query), QSignalBlocker(self.filter):
+            self.query.clear()
+            self.filter.setCurrentIndex(index)
+        self.populate()
+        if self.list.isVisible():
+            self.list.setFocus()
+        elif self.clear.isVisible():
+            self.clear.setFocus()
+        else:
+            self.import_vehicle.setFocus()
+
+    def show_all(self):
+        self._select_filter(0)
+
+    def show_recent(self):
+        self._select_filter(1)
 
     def show_installed(self):
-        self.show_library()
-        self.query.clear()
-        self.filter.setCurrentIndex(2)
-        self.filter.setFocus()
+        self._select_filter(2)
 
     def reload(self):
         ui = self.ui
         self.resume.setVisible(bool(ui.p))
         self.rows = []
-        self.context.setText(ui.library_error or ui.session_note or "Local workspace")
-        self.context.setToolTip(self.context.text())
-        label = self.context.text().split(" · ")[0] if not ui.library_error else "Check runner"
+        # A long setup or recovery message must not be clipped inside the runner name.
+        full = ui.library_error or ui.session_note or "Local workspace"
+        label, _, action = full.partition(" · ")
+        if ui.library_error:
+            label = "Check runner"
+            action = "Can't verify installed vehicles. Check Runner setup."
+        elif label == "Offline":
+            action = "Set up a runner to install and play."
+        self.context.setText(label)
+        self.context.setToolTip(full)
+        self.intro.setText(action.replace(" · ", "\n"))
+        self.intro.setToolTip(full)
+        self.issue.setVisible(bool(ui.library_error))
+        self.issue.setToolTip(ui.library_error)
         ui.profile_button.setText(ui.fontMetrics().elidedText(label,Qt.ElideRight,176))
-        ui.profile_button.setToolTip(self.context.text()+"\nChange runner")
+        ui.profile_button.setToolTip(full+"\nChange runner")
         installed = {r["modelId"]:r for r in ui.packages}
         self.installed = installed
         builds = {}
@@ -341,26 +561,36 @@ class StudioLibrary(QWidget):
                 continue
             self.rows.append((model,model,"Build",None,stamp,False,True,False))
             seen.add(model)
-        self.notice = f"Skipped {skipped} unreadable project(s). " if skipped else ""
+        self.notice = ("Couldn't open one project. " if skipped == 1 else
+                       f"Couldn't open {skipped} projects. " if skipped else "")
+        self.notice_details = package_notice
+        if package_notice:
+            self.notice += "Can't read saved builds. Check your workspace in Settings. "
         for model in sorted(ui.package_states.keys()-installed.keys()-seen):
             self.rows.append((model,model,"Session",None,0,False,model in builds,False))
         from project_library import location
         try:
             path = location(HOME)
             if not path.is_dir() and (path != HOME/"Projects" or path.exists()):
-                self.notice += "Project library unavailable. Reconnect its drive or change Settings. "
+                self.notice += "Can't find your projects. Reconnect the drive or check Settings. "
         except (OSError,ValueError,KeyError) as exc:
-            self.notice += "Project library settings invalid: "+str(exc)+" "
-        self.notice += package_notice
+            self.notice += "Check your project folder in Settings. "
+            self.notice_details = (package_notice + "\n" + str(exc)).strip()
         if self.notice:self.notice+="\n"
         self.populate()
 
     def populate(self, *_):
+        previous = self.list.currentItem()
+        selected = previous.data(0, Qt.UserRole) if previous else None
+        keep = None
+        blocker = QSignalBlocker(self.list)
         self.list.clear()
-        self.show_example(not self.rows and self.filter.currentIndex()==0)
         q = self.query.text().casefold().strip()
         choice = self.filter.currentIndex()
         order = self.order.currentIndex()
+        welcome = not self.rows and not q and choice == 0
+        self.show_example(welcome)
+        self._update_navigation()
         for row in sorted(self.rows, key=lambda r: (-r[4], r[0].casefold(), r[2])[order]):
             name, model, kind, file, stamp, installed, compiled, recent = row
             if not (True, recent, installed or kind=="Session", kind in ("GLB","GLTF"), kind.startswith("GTA V"), compiled)[choice]:
@@ -369,11 +599,9 @@ class StudioLibrary(QWidget):
                 continue
             state = self.ui.package_states.get(model,"Compiled" if compiled else "Project")
             if file and not installed and model in self.installed:
-                state = "ID in use · unlinked"
-            if installed:
-                version = self.installed[model]["identity"]["version"]
-                state = f"v{version}   ·   {state}"
-            item = QTreeWidgetItem([name, kind, state])
+                state = "ID in use (unlinked)"
+            date = datetime.fromtimestamp(stamp).strftime("%d %b %Y  %H:%M") if stamp else "—"
+            item = QTreeWidgetItem([name, kind, state, date])
             item.setData(0, Qt.UserRole, row)
             try:
                 image = thumbnail(file) if file else None
@@ -381,40 +609,70 @@ class StudioLibrary(QWidget):
                 image = None
             if image and not image.is_file():
                 image = file.with_suffix(".png")
-            item.setIcon(0, QIcon(str(image)) if image and image.is_file() else icon(0xe804, "#64d9c2"))
-            item.setToolTip(2,state)
-            item.setToolTip(0, str(file or (self.builds[model].parent if kind=="Build" else self.ui.package_library()/model)))
+            item.setIcon(0, QIcon(str(image)) if image and image.is_file() else icon("wheels", COLORS["muted"]))
+            version = self.installed[model]["identity"]["version"] if installed else None
+            item.setToolTip(2, f"{state}\nVersion    {version}" if version else state)
+            location = file or (self.builds[model].parent if kind == "Build" else self.ui.package_library()/model)
+            item.setToolTip(0, f"{name}\nModel ID    {model}\nSource    {kind}\nLast modified    {date}\n{location}")
             self.list.addTopLevelItem(item)
-        self.list.setCurrentItem(self.list.topLevelItem(0))
+            # Equal model IDs alone cannot distinguish a project and an unlinked package.
+            if selected and (model, file, kind) == (selected[1], selected[3], selected[2]):
+                keep = item
+        count = self.list.topLevelItemCount()
+        self.total.setText(f"{count} of {len(self.rows)}" if count != len(self.rows)
+                           else f"{count} item" + ("" if count == 1 else "s"))
+        self.list.setVisible(bool(count))
+        self.empty.setVisible(not count and (not welcome or self.example_bar.isHidden()))
+        self.clear.setVisible(not welcome)
+        if not count:
+            message = "No matching vehicles"
+            if welcome:
+                message = "Drop a vehicle here or choose Import vehicle."
+            elif not q and choice == 1:
+                message = "No recently opened projects"
+            elif not q and choice == 2:
+                message = "Check your installation" if self.ui.library_error else "No installed vehicles to show"
+            self.empty_message.setText(message)
+        self.list.setCurrentItem(keep or self.list.topLevelItem(0))
+        blocker.unblock()
         self.selected()
 
     def selected(self, *_):
         item = self.list.currentItem()
         row = item.data(0, Qt.UserRole) if item else None
-        for b in (self.open, self.compile):
-            b.setEnabled(bool(row and row[3]))
+        self.commands.setVisible(bool(row))
+        for control, available in (
+                (self.open, row and row[3]), (self.compile, row and row[3]),
+                (self.folder, row and (row[3] or row[5] or row[2] == "Build")),
+                (self.remove, row and row[5]), (self.reinstall, row and row[1] in self.builds)):
+            control.setEnabled(bool(available))
+            control.setVisible(bool(available))
         self.compile.setText("Update vehicle" if row and row[5] else "Compile && Install")
-        self.folder.setEnabled(bool(row and (row[3] or row[5] or row[2]=="Build")))
-        self.remove.setEnabled(bool(row and row[5]))
-        self.reinstall.setEnabled(bool(row and row[1] in self.builds))
         self.reinstall.setText("Reinstall…" if row and row[5] else "Install build…")
-        message = ("No matches. Try another filter or search." if self.rows else
-                   "Drop a project, GLB, glTF, OBJ or GTA V archive here to begin.")
+        message = ""
         if row:
-            date = datetime.fromtimestamp(row[4]).strftime("%d %b %Y  %H:%M")
-            message = date+"   ·   "+(str(row[3]) if row[3] else "Installed package only. Open the source project to edit.")
-            if row[2]=="Build":
-                message=date+" · Local build only. Open the source project to edit or recompile."
-            if row[2]=="Session":
-                message="Staged session only. Rebuild startup to apply removal."
+            if not row[3]:
+                message = "Open the original project to edit this vehicle."
+            if row[2] == "Build":
+                message = "Saved build. Open the original project to edit it."
+            if row[2] == "Session":
+                message = "Rebuild game startup to finish removal."
             if row[3] and not row[5] and row[1] in self.installed:
-                message += "\nThis ID is installed without a matching project link. Review before replacing it."
+                message += "\nAnother installation uses this ID. Check it before replacing the vehicle."
             elif row[3] and (row[5] or row[6]):
                 manifest = self.ui.package_library()/row[1]/"package.json" if row[5] else self.builds[row[1]]
                 if manifest.is_file() and row[4] > manifest.stat().st_mtime:
-                    message += "\nProject saved after this build. Rebuild to include edits."
-        self.detail.setToolTip(message)
-        self.detail.setText(self.notice+message)
+                    message += "\nYour project has newer edits. Rebuild to include them."
+                if row[5]:
+                    rig = self.installed[row[1]].get("nativeArticulation")
+                    streams = rig.get("glassStreams") if isinstance(rig,dict) else None
+                    if type(streams) is int and 0 < streams < STREAM_REVISION:
+                        message += "\nChoose Update vehicle to replace the older glass or lamp layout."
+        detail = (self.notice + message).strip()
+        self.detail.setToolTip("\n".join(filter(None, (detail, self.notice_details,
+                                                      item.toolTip(0) if item else ""))))
+        self.detail.setText(detail)
+        self.detail.setVisible(bool(detail))
 
     def edit(self, compile_now=False):
         item = self.list.currentItem()
@@ -442,7 +700,7 @@ class StudioLibrary(QWidget):
 
     def uninstall(self):
         if self.ui.proc:
-            QMessageBox.information(self, "Vehicle library", "Wait for the current job to finish.")
+            self.ui.say("Wait for the current job to finish before removing a vehicle.", "warning")
             return
         model = self.list.currentItem().data(0, Qt.UserRole)[1]
         for i in range(self.ui.installed.count()):

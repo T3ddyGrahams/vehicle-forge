@@ -27,7 +27,7 @@ def parameter_hash(name):
 
 
 def write_surface_constants(fragment, block, reflected, values):
-    """Write only named parameters of the cloned opaque shader."""
+    """Write only named parameters of the cloned shader."""
     buffers=sorted({c["buffer"] for c in reflected})
     for name,value in values.items():
         matches=[c for c in reflected if int(c["hash"],16)==parameter_hash(name)]
@@ -38,23 +38,33 @@ def write_surface_constants(fragment, block, reflected, values):
         struct.pack_into(f"<{len(value)}f",fragment.v,dest,*value)
 
 
+def write_emission_constants(fragment, block, reflected, strength):
+    """The owned sRGB sampler already includes the source colour exactly once."""
+    # The clone can carry a donor tint. Exposure, bloom and other surroundings
+    # are properties of a particular frame, not material colour transforms.
+    values = {"emissiveColorMultiplier": (1., 1., 1.), "emissiveMultiplier": (strength,)}
+    if any(int(c["hash"],16) == parameter_hash("emissiveGammaExponent") for c in reflected):
+        values["emissiveGammaExponent"] = (1., 1., 1.)
+    write_surface_constants(fragment, block, reflected, values)
+
+
 def choose_shader(material):
     from automotive import classify
     return classify(material)["shader"]
 
 
 def white_led_slots(doc, rows, lamps, overrides, front_emitters=None):
-    """Only retune neutral emitters exclusively used by front lighting."""
+    """Identify neutral front emitters for island splitting and distant diffuse maps."""
     import re
-    from vehicle_lighting import EXCLUDE, HINTS
+    from vehicle_lighting import EXCLUDE, HINTS, label_text
     if front_emitters is not None:
         return {i for i, front in front_emitters.items() if front and rows[i]["role"] == "light"
-                and rows[i]["name"] not in overrides and min(rows[i]["emission"]) > 0
+                and not rows[i].get("authoredEmission") and rows[i]["name"] not in overrides and min(rows[i]["emission"]) > 0
                 and len(set(rows[i]["emission"])) == 1}
     accepted, other = set(), set()
     for lamp in lamps.values():
         idx = lamp["material"]
-        label = re.sub("[^a-z0-9]+", " ", lamp["label"].lower())
+        label = label_text(lamp["label"])
         front = re.search(r"head ?(?:light|lamp)|\bdrls?\b|day ?(?:time|light|running)|(?:low|high) ?beam", label)
         conflict = EXCLUDE.search(label) or re.search(
             r"\b(red|amber|orange|blue|purple|violet|pink|green|rgb|yellow|rear|tail)\b", label) or any(
@@ -69,7 +79,7 @@ def white_led_slots(doc, rows, lamps, overrides, front_emitters=None):
                 if (i,j) not in seen:
                     other.add(prim.get("material"))
     return {i for i in accepted - other if i >= 0 and rows[i]["role"] == "light"
-            and rows[i]["name"] not in overrides and min(rows[i]["emission"]) > 0
+            and not rows[i].get("authoredEmission") and rows[i]["name"] not in overrides and min(rows[i]["emission"]) > 0
             and len(set(rows[i]["emission"])) == 1}
 
 
@@ -112,7 +122,7 @@ def front_variants(appearance, regions, overrides, white_leds):
         normalize = bool(flags and flags[0])
         role = flags[1] if len(flags)>1 else ""
         row, mat = rows[idx], materials[idx]
-        if (idx in white_leds and role != "daytime") or row["name"] in overrides:
+        if row.get("authoredEmission") or (idx in white_leds and role != "daytime") or row["name"] in overrides:
             continue
         rgb = row["emission"]
         atlas = (not has_emitters and row["role"] in ("chrome","metal","gloss","matte") and not any(rgb)
@@ -149,6 +159,9 @@ def front_variants(appearance, regions, overrides, white_leds):
 def select_template(shaders, family, fragment=None):
     """Match the native family and minimize auxiliary sampler inheritance."""
     matches = [s for s in shaders if s["name_hash"] == family]
+    if family == "fa9cc069" and len(matches)>1 and fragment is not None:
+        from vehicle_glass import primary_template
+        return primary_template(fragment,shaders) or matches[0]
     if family == "412da645" and matches:
         # The first standard material can be dashboard trim. Even within
         # one family, auxiliary maps and associated constants can differ.
@@ -182,12 +195,210 @@ def select_template(shaders, family, fragment=None):
     raise ValueError("No compatible native material for "+family)
 
 
+def clone_descriptor(f, source, donor, *, samplers=None):
+    """Relocate a reflected material. No reference may escape its fragment."""
+    def copy(at,size):
+        if not 0<=at<=len(source.v)-size:
+            raise ValueError("Native material lies outside its fragment")
+        return append(f.v,source.v[at:at+size])
+
+    record=donor["record_off"]
+    shader=copy(record,64)
+    info=source.ptr(record+32)
+    slot_count=source.v[info+1]
+    # The native block owns the constant-buffer table, constant bytes and
+    # texture slots contiguously (OpenRage material::lay). Keep relative
+    # placement as well as the shader's measured serialized-length field.
+    old_block=source.ptr(record+8)
+    old_slots=source.ptr(record+16)
+    if old_slots < old_block:
+        raise ValueError("unexpected shader block ordering")
+    block=copy(old_block,old_slots-old_block+8*slot_count)
+    f.link(shader+8,block)
+    slots=block+old_slots-old_block
+    f.link(shader+16,slots)
+    buffers=source.v[info]
+    for i in range(buffers):
+        orig=source.ptr(old_block+8*i)
+        if not old_block <= orig < old_slots:
+            raise ValueError("constant buffer outside material block")
+        f.link(block+8*i,block+orig-old_block)
+    f.link(shader+32,copy(info,8+8*source.v[info+4]))
+    if source is not f:
+        # Slots 7 and 8 of the glass family are null. The word at +24
+        # is the native blend flag. Only the three known pointer fields
+        # above can be relocated on these verified layouts.
+        glass=donor["name_hash"]=="fa9cc069"
+        if (donor["name_hash"] not in ("412da645","29648098","fa9cc069")
+                or (buffers,slot_count)!=(1,18 if glass else 7)
+                or struct.unpack_from("<Q",source.v,record+24)[0]!=(2 if glass else 0)
+                or any(source.v[record+40:record+56])
+                or (glass and (source.v[info+4]!=90 or old_slots-old_block!=408
+                               or any(source.v[old_slots+56:old_slots+72])))):
+            raise ValueError("Unexpected shared shader descriptor")
+        assigned={r["param"]:r["param_hash"] for r in donor["textures"]}
+        for i in range(slot_count):
+            if struct.unpack_from("<Q",source.v,old_slots+8*i)[0]:
+                if i not in assigned or not samplers or assigned[i] not in samplers:
+                    raise ValueError("Unresolved shared sampler")
+                obj=samplers[assigned[i]]
+                if not 0<=obj<len(f.v):
+                    raise ValueError("Invalid local texture slot")
+                f.link(slots+8*i,obj)
+    return shader,slot_count,block,slots
+
+
+def local_opaque(f, shaders):
+    return _local_template(f, shaders, "412da645", "_hi")
+
+
+def _render_pass(fragment, record):
+    return fragment.v[record+57], fragment.v[record+60]
+
+
+def group_cutouts(sections, fragment, base, materials):
+    """Match stock drawables that use both a solid and a cutout surface."""
+    if not any(m.get("alphaMode") == "MASK" for m in materials):
+        return
+    table = fragment.ptr(fragment.group + 16)
+    buckets = {}
+    for slot, material in enumerate(materials, base):
+        shader = fragment.ptr(table + 8*slot)
+        family, = struct.unpack_from("<I", fragment.v, shader)
+        state = _render_pass(fragment, shader)
+        mode = material.get("alphaMode", "OPAQUE")
+        if family == 0x412da645 and state == (3, 8) and mode == "MASK":
+            buckets[slot] = 3
+        elif (family in (0x412da645, 0x476ac73a) and state == (0, 1)
+              and mode == "OPAQUE" and not material.get("emissiveFactor")):
+            buckets[slot] = 0
+    # Keep glass (including shatter indices), generated lights and retained
+    # donor sections in place. Move entire records before the geometry,
+    # material, joint and bounds tables are derived from the section list.
+    positions = [i for i, row in enumerate(sections) if row[1] in buckets]
+    ordered = sorted((sections[i] for i in positions), key=lambda row: buckets[row[1]])
+    for index, row in zip(positions, ordered):
+        sections[index] = row
+
+
+def _decal_template(f, shaders, standard):
+    """Keep the native draw bucket and mask together with their complete descriptor."""
+    def decal(s):
+        if s["name_hash"] != "412da645":
+            return False
+        return _render_pass(f, s["record_off"]) == (3, 8)
+
+    if decal(standard):
+        return standard
+    candidates = [s for s in shaders if decal(s)]
+    if candidates:
+        return select_template(candidates, "412da645", f)
+    # Some medium and distant tiers have only an opaque surface. Relocate
+    # the pinned declaration using the same fragment-local sampler checks.
+    shared, _ = _local_template(f, shaders, "412da645", "_hi", optional=True)
+    return shared if shared and decal(shared) else None
+
+
+def local_glass(f, shaders, tier):
+    """Build a static vehicle glass descriptor using the matching stock tier.
+
+    This does not create a window controller, collision mesh or shatter map.
+    The same path is used by compatibility measurement on a scratch fragment.
+    """
+    return _local_template(f, shaders, "fa9cc069", tier)
+
+
+def _external_name(f, obj):
+    """Read only the native external texture identity, never an embedded image."""
+    from reference_data import texture_name_hash
+    name=texture_name_hash(f,obj)
+    handle=struct.unpack_from("<Q",f.v,f.ptr(obj+48)+8)[0]
+    return name,handle
+
+
+def _glass_reference(f,source,obj):
+    """Relocate a typed external reference. All three links stay in this resource."""
+    # These are 80-byte external texture handles, not texture dictionaries.
+    # An unexpected layout might contain more pointers or resident image data.
+    expected=struct.pack("<6Q",0,0,0x980,0,0,0)
+    tail=struct.pack("<IHH8sQ",0,1,1,bytes.fromhex("ff00010000000100"),0)
+    if (source.v[obj:obj+48]!=expected or source.v[obj+56:obj+80]!=tail):
+        raise ValueError("Unrecognized external glass texture layout")
+    name,handle=_external_name(source,obj)
+    if not name or not handle:
+        raise ValueError("Missing external glass texture identity")
+    prefix=append(f.v,struct.pack("<QQ",6,name))
+    link=append(f.v,struct.pack("<QQ",0,handle))
+    f.link(link,prefix+5)
+    result=append(f.v,expected+bytes(8)+tail)
+    f.link(result+48,link)
+    if _external_name(f,result)!=(name,handle):
+        raise ValueError("External glass texture identity changed")
+    return result
+
+
+def _local_template(f, shaders, family, tier, *, optional=False):
+    """Resolve the same-build descriptor entirely within the destination tier."""
+    glass=family=="fa9cc069"
+    if (not glass and family not in ("412da645", "29648098")) or (
+            tier not in ("_hi", "_mid") and not (glass and tier=="")):
+        raise ValueError("No compatible shared shader declaration")
+    from donor_profiles import pinned_reference
+    from native_finishes import AUX, neutral_auxiliary, sampler_objects
+    from reference_data import reference
+    from reference_fragment import ReferenceFragment
+
+    path,_=reference()
+    template,row=reference(path.stem+tier+".zft")
+    pinned_reference(path.stem,tier,row)
+    source=ReferenceFragment(template)
+    originals=row["drawable"]["shaders"]
+    ref=select_template(originals,family,source)
+    inputs=sampler_objects(source,ref)
+    opaque=family=="412da645"
+    neutral=neutral_auxiliary(source,originals) if opaque else {}
+    required={"c8e8c282","739e3d0d","c6f46e79","1e77bf4c"} | (AUX if opaque else {"8e0d63ee"})
+    if glass:
+        required=(required-{"8e0d63ee"})|AUX|{
+            "eb05325e","49b14848","1ec9b02b","1ab4ab97","2f4646cf",
+            "150ee289","f151c063","84d22f74","7bace7bd","815bad47"}
+    if ref["name_hash"]!=family or (opaque and not neutral) or set(inputs)!=required:
+        raise ValueError("No verified shared material template for "+family)
+
+    available={}
+    for shader in shaders:
+        if shader["textures"]:
+            for obj in sampler_objects(f,shader).values():
+                available.setdefault(_external_name(f,obj),obj)
+    resolved={}
+    for key,obj in inputs.items():
+        # No donor diffuse artwork. The colour input is always overwritten
+        # by an owned source texture. Both overlay slots start neutral.
+        if opaque and (key in AUX or key=="c8e8c282"):
+            obj=neutral.get(key,next(iter(neutral.values())))
+        token=_external_name(source,obj)
+        if token not in available:
+            # Glass-less donors omit these external references. The colour
+            # and specular slots will be replaced by owned source textures.
+            # Keep the common normal, auxiliary and environment checks intact.
+            if not glass or key not in {"c8e8c282","c6f46e79","49b14848","1ab4ab97","2f4646cf","f151c063"}:
+                if optional:
+                    return None, {}
+                raise ValueError("Missing shared texture identity for sampler "+key)
+            available[token]=_glass_reference(f,source,obj)
+        resolved[key]=available[token]
+    record,_,_,_=clone_descriptor(f,source,ref,samplers=resolved)
+    return dict(ref, record_off=record, sharedTemplate=row["source_sha256"]), {k:resolved[k] for k in AUX if k in resolved}
+
+
 class MaterialCompiler:
     def __init__(self,fragment,drawable,work,tool):
         self.f,self.shaders,self.work,self.tool=fragment,drawable["shaders"],work,tool
         self.textures={}
         self.templates=[]
         self.surface_slots=set()
+        self.signal_inputs={}
+        self.vehicle_channels={}
         from native_finishes import neutral_auxiliary
         self.auxiliary=neutral_auxiliary(fragment,self.shaders)
         self.work.mkdir(exist_ok=True,parents=True)
@@ -225,60 +436,79 @@ class MaterialCompiler:
         self.textures[name]=(hash32,obj)
         return obj
 
-    def compile(self,appearance,root,white_leds=()):
+    def compile(self,appearance,root,white_leds=(),*,tier=None):
         f=self.f; old_table=f.ptr(f.group+16)
         count=struct.unpack_from("<H",f.v,f.group+24)[0]
         table=bytearray(f.v[old_table:old_table+8*count])
         from automotive import plan
         rows=appearance.get("automotive") or plan(appearance)
+        shared = {}
+        families = {s["name_hash"] for s in self.shaders}
+        needed = {r["shader"] for r in rows} - families
+        if "412da645" in needed and "476ac73a" not in families:
+            shared["412da645"],aux=local_opaque(f,self.shaders)
+            self.auxiliary.update(aux)
+        if "fa9cc069" in needed:
+            shared["fa9cc069"],_=local_glass(f,self.shaders,tier)
+        if "29648098" in needed and tier in ("_hi","_mid"):
+            shared["29648098"],_=_local_template(f,self.shaders,"29648098",tier)
+        from native_finishes import LAYERS, COLOUR, SPECULAR, NORMAL
+        pairs = COLOUR | SPECULAR | NORMAL | {"c8e8c282"}
+        complete = next((s for name in ("4aa38282", "476ac73a") for s in self.shaders
+                         if s["name_hash"] == name and pairs <= {t["param_hash"] for t in s["textures"]}), None)
         for index,(material,row) in enumerate(zip(appearance["materials"],rows,strict=True)):
             family=row["shader"]
-            from native_finishes import LAYERS, COLOUR, SPECULAR, NORMAL
-            donor=select_template(self.shaders,family,f)
-            layered = row.get("surfaceProfile") == "nativeTwoLayer"
+            if family == "4aa38282" and row.get("surfaceProfile") == "nativeTwoLayer":
+                if complete is not None:
+                    shared[family] = complete
+                elif not row.get("vehicleChannel") and ("412da645" in families or "412da645" in shared):
+                    family = "412da645"
+                    row["notes"].append("No compatible paired samplers on this tier. Using the source opaque response.")
+            if family not in shared:
+                shared[family]=select_template(self.shaders,family,f)
+            donor=shared[family]
+            if (family == "412da645" and material.get("alphaMode") == "MASK"
+                    and material.get("pbrMetallicRoughness", {}).get("baseColorTexture")
+                    and "explicit role override" not in row["notes"]):
+                if "decal" not in shared:
+                    shared["decal"] = _decal_template(f, self.shaders, donor)
+                if shared["decal"] is not None:
+                    donor = shared["decal"]
+                else:
+                    row["notes"].append("No compatible decal template on this tier. Keeping the surface fallback.")
+            layered = row.get("surfaceProfile") == "nativeTwoLayer" and family in LAYERS
             if layered:
                 present = {t["param_hash"] for t in donor["textures"]}
                 if not (COLOUR | SPECULAR | NORMAL | {"c8e8c282"}) <= present:
                     raise ValueError("Incompatible rigid vehicle surface samplers")
                 self.surface_slots.add(index)
+                if row.get("vehicleChannel"):
+                    self.vehicle_channels[index]=row["vehicleChannel"]
             self.templates.append(donor)
             family=donor["name_hash"]
             if family!=row["shader"]:
                 warning="LOD template substitutes "+family+" for "+row["shader"]
                 if warning not in row["notes"]:
                     row["notes"].append(warning)
-            shader=f.clone(donor["record_off"],64)
-            # Slots include unreflected/null entries. Preserve the native descriptor span.
-            info=f.ptr(shader+32)
-            slot_count=f.v[info+1]
-            # The native block owns the constant-buffer table, constant bytes and
-            # texture slots contiguously (OpenRage material::lay). Keep relative
-            # placement as well as the shader's measured serialized-length field.
-            old_block=f.ptr(shader+8)
-            old_slots=f.ptr(shader+16)
-            if old_slots < old_block:
-                raise ValueError("unexpected shader block ordering")
-            block=f.clone(old_block,old_slots-old_block+8*slot_count)
-            f.link(shader+8,block)
-            slots=block+old_slots-old_block
-            f.link(shader+16,slots)
-            buffers=f.v[info]
-            for i in range(buffers):
-                orig=f.ptr(old_block+8*i)
-                if not old_block <= orig < old_slots:
-                    raise ValueError("constant buffer outside material block")
-                f.link(block+8*i,block+orig-old_block)
-            f.link(shader+32,f.clone(info,8+8*f.v[info+4]))
+            shader,slot_count,block,slots=clone_descriptor(f,f,donor)
             strength=material.get("extensions",{}).get("KHR_materials_emissive_strength",{}).get("emissiveStrength",1)
             if family=="5a693bbe":
-                reflected=donor["constants"]
-                buffer_ids=sorted({c["buffer"] for c in reflected})
-                for c in reflected:
-                    if int(c["hash"],16)==parameter_hash("emissivemultiplier") and c["count"]==1:
-                        dst=f.ptr(block+8*buffer_ids.index(c["buffer"]))+c["offset"]
-                        struct.pack_into("<f",f.v,dst,strength)
+                write_emission_constants(f, block, donor["constants"], strength)
             pbr=material.get("pbrMetallicRoughness",{})
+            optics = row.get("surfaceResponse", {})
+            from gta5_surface import native_surface, normal_xy
+            surface = material.get("_gtaSurface", {}) if row["role"] not in ("light", "glass") else {}
+            if optics.get("packedResponse"):
+                if optics.get("basis") == "paint scalar":
+                    surface = dict(surface, intensity=optics["intensity"])
+                    if optics["intensity"] > 1:
+                        surface["authoredIntensity"] = True
+            if (optics.get("basis") == "estimated F0" and not surface.get("map")
+                    and not pbr.get("metallicRoughnessTexture") and family not in ("29648098", "5a693bbe")):
+                surface = dict(surface, intensity=optics["intensity"])
             rgba=pbr.get("baseColorFactor",[1,1,1,1])
+            if family=="fa9cc069" and material.get("alphaMode","OPAQUE")=="OPAQUE":
+                rgba=[*rgba[:3],row.get("linear",rgba)[3]]
             def image(ref,factors,linear_rg=False):
                 if set(ref.get("extensions", {})) - {"KHR_texture_transform"}:
                     raise ValueError("Unsupported texture coordinate extension")
@@ -293,7 +523,12 @@ class MaterialCompiler:
                 return image(ref,factors) if ref else solid_png(
                     [*(srgb(x) for x in factors[:3]),round(255*factors[3])])
 
-            diffuse=colour(pbr.get("baseColorTexture"),rgba)
+            diffuse=(solid_png([255,255,255,255]) if index in self.vehicle_channels
+                     else colour(pbr.get("baseColorTexture"),rgba))
+            if family=="fa9cc069" and material.get("_glassCoverage"):
+                from material_pixels import glass_coverage
+                diffuse=glass_coverage(diffuse,image(material["_glassCoverage"],[1]*4),
+                                       uniform=not pbr.get("baseColorTexture"))
             if family=="476ac73a" and index in white_leds and not row.get("ledIslands"):
                 # The distant template only samples diffuse. Keep the lamp's
                 # luminance detail and alpha, without a second shader correction.
@@ -307,10 +542,30 @@ class MaterialCompiler:
                         Image.merge("RGBA",(gray,gray,gray,source.convert("RGBA").getchannel("A"))).save(output,"PNG")
                         diffuse=output.getvalue()
             bindings={"c8e8c282":self.texture(diffuse,False)}
-            if family in {"412da645","5a693bbe","fa9cc069"}:
-                surface=material.get("_gtaSurface",{}) if family=="412da645" else {}
-                from gta5_surface import native_surface, normal_xy
+            if family=="29648098":
+                from signal_lamps import signal_texture
+                neutral=self.texture(signal_texture(material,row,image),False)
+                glow = self.texture(signal_texture(material, row, image, emission=True), False) if row.get("opticalMask") else neutral
+                bindings["c8e8c282"], bindings["8e0d63ee"] = neutral, glow
+                self.signal_inputs[index] = (neutral, glow)
+            finish = row.get("paintFinish", {})
+            # Explicit native respray keeps the pre-existing live palette and
+            # its colour mask. Never replace ink, glass or signal samplers.
+            paint_map = None
+            if (finish.get("mapped") and row["role"] not in ("light","glass")
+                    and family in {"412da645","4aa38282","476ac73a"}
+                    and (index not in self.vehicle_channels or material.get("_paintEdit"))):
+                from paint_finish import ink_layer, packed
+                ink = ink_layer(material)
+                paint_map = packed(finish, image(ink,[1]*4) if ink else None)
+            if family in {"412da645","5a693bbe","fa9cc069","29648098"}:
                 params, scalars = native_surface(surface,row["roughness"])
+                if family == "412da645" and optics.get("packedResponse") and "fresnel" in optics:
+                    # An isolated authored Fresnel is not a specular intensity.
+                    params["fresnel"] = (optics["fresnel"],)
+                if family == "fa9cc069":
+                    # Retain the native glass switch and transmission inputs.
+                    params = {}
                 normal = material.get("normalTexture")
                 has_bump=any(t["param_hash"]=="1e77bf4c" for t in donor["textures"])
                 if normal and has_bump:
@@ -335,25 +590,63 @@ class MaterialCompiler:
                         warning="No native normal sampler on this tier"
                         if warning not in row["notes"]:
                             row["notes"].append(warning)
-                if surface.get("map"):
+                if paint_map is not None:
+                    params["specMapIntMask"] = (1.,0.,0.)
+                    # The ordinary body descriptor has a dedicated angular
+                    # term. Keep the requested value across donor changes.
+                    if any(int(c["hash"],16)==parameter_hash("fresnel") for c in donor["constants"]):
+                        params["fresnel"] = (finish["fresnelFactor"],)
+                    bindings["c6f46e79"]=self.texture(paint_map,True,two_channels=True)
+                elif surface.get("map"):
                     bindings["c6f46e79"]=self.texture(image(surface["map"],[1]*4),True)
                 elif scalars is not None:
+                    if family == "412da645":
+                        # Every scalar is encoded in R. G stores roughness.
+                        # A donor channel selector must never read G/B as gain.
+                        params.setdefault("specMapIntMask",(1.,0.,0.))
                     data=solid_png([*(round(255*x) for x in scalars),0,255])
                     bindings["c6f46e79"]=self.texture(data,True,two_channels=True)
+                if family=="29648098":
+                    # Preserve the measured native switch controls, including
+                    # the identity gamma. Never use general static emission gain.
+                    params={k:v for k,v in params.items() if k=="bumpiness"}
                 write_surface_constants(f,block,donor["constants"],params)
-            if layered:
-                from gta5_surface import native_surface, normal_xy
-                surface=material["_gtaSurface"]
+            # Distant opaque templates can expose paired inputs even on a
+            # baked colour. Own those samplers without switching the vehicle
+            # into the respray vertex layout or reading the donor palette.
+            # A distant opaque template still reads both specular and normal
+            # pairs. Keep the donor's vertex layout, own all sampled maps.
+            paired_opaque = (family == "476ac73a" and row["shader"] == "412da645"
+                             and row["role"] not in ("light","glass")
+                             and pairs <= {t["param_hash"] for t in donor["textures"]})
+            if layered or paired_opaque:
                 normal=material.get("normalTexture")
                 normal_data=normal_xy(image(normal,[1]*4)) if normal else None
                 if normal and not normal_data:
-                    raise ValueError("Invalid vehicle finish normal encoding")
+                    if layered and not finish.get("mapped"):
+                        raise ValueError("Invalid vehicle finish normal encoding")
+                    row["notes"].append("Unrecognized normal encoding, preserving geometry normals")
+                if normal_data and finish.get("mapped"):
+                    from paint_finish import scaled_normal
+                    normal_data=scaled_normal(normal_data,surface.get("bumpiness",normal.get("scale",1.)))
                 normal_tex=self.texture(normal_data or solid_png([128,128,0,255]),True,two_channels=True)
-                if surface.get("map"):
+                if index in self.vehicle_channels:
+                    pair=[row["metallic"],row["roughness"]]
+                    mr=pbr.get("metallicRoughnessTexture")
+                    packed=image(mr,pair,True) if mr else solid_png([*(round(255*x) for x in pair),0,255])
+                    from body_colour import paint_mask
+                    spec_tex=self.texture(paint_mask(paint_map if paint_map is not None else packed),True)
+                elif paint_map is not None:
+                    spec_tex=self.texture(paint_map,True,two_channels=True)
+                elif surface.get("map"):
                     spec_tex=self.texture(image(surface["map"],[1]*4),True)
                 else:
                     _, pair=native_surface(surface,row["roughness"])
-                    spec_tex=self.texture(solid_png([*(round(255*x) for x in pair),0,255]),True,two_channels=True)
+                    mr=pbr.get("metallicRoughnessTexture")
+                    if pair is None:
+                        pair=[row["metallic"],row["roughness"]]
+                    packed=image(mr,pair,True) if mr else solid_png([*(round(255*x) for x in pair),0,255])
+                    spec_tex=self.texture(packed,True,two_channels=True)
                 bindings.update(dict.fromkeys(COLOUR,bindings["c8e8c282"]))
                 bindings.update(dict.fromkeys(SPECULAR,spec_tex))
                 bindings.update(dict.fromkeys(NORMAL,normal_tex))
@@ -366,10 +659,19 @@ class MaterialCompiler:
                 if row.get("ledAtlas") or "_lightMask" in material:
                     from light_assignments import custom_image
                     from material_pixels import bake
-                    mask=custom_image(material["_lightMask"]) if "_lightMask" in material else led_mask(diffuse)
+                    # Select neutral chips on the authored atlas before diffuse tint,
+                    # just as Studio does. Apply the emission colour separately below.
+                    mask=(custom_image(material["_lightMask"]) if "_lightMask" in material
+                          else led_mask(image(pbr["baseColorTexture"],[1]*4)))
                     data=bake(mask,[*material["emissiveFactor"],1])
                 else:
-                    data=colour(material.get("emissiveTexture"),[*material["emissiveFactor"],1])
+                    factors=material["emissiveFactor"]
+                    if (row.get("instrumentImage")
+                            and not row.get("neutralEmission") and index not in white_leds):
+                        from instrument_emission import DISPLAY_BALANCE
+                        factors=[a*b for a,b in zip(factors,DISPLAY_BALANCE,strict=True)]
+                        row["instrumentEmissionBalance"]=list(DISPLAY_BALANCE)
+                    data=colour(material.get("emissiveTexture"),[*factors,1])
                 if row.get("neutralEmission"):
                     from material_pixels import grayscale_emission
                     from PIL import Image
@@ -378,16 +680,8 @@ class MaterialCompiler:
                     with Image.open(BytesIO(data)) as source:
                         grayscale_emission(source).save(output,"PNG")
                     data = output.getvalue()
-                if index in white_leds and ("emissiveTexture" not in material or neutral_map(data)):
-                    # Median linear G/R and G/B of unsaturated white LED pixels
-                    # in the 1.0.2.1 night capture. Apply once, after sRGB decode.
-                    for c in reflected:
-                        if int(c["hash"],16)==parameter_hash("emissivecolormultiplier") and c["count"]==3:
-                            dst=f.ptr(block+8*buffer_ids.index(c["buffer"]))+c["offset"]
-                            if struct.unpack_from("<3f",f.v,dst)==(1.,1.,1.):
-                                struct.pack_into("<3f",f.v,dst,.537,1.,.492)
                 bindings["8e0d63ee"]=self.texture(data,False)
-            if family=="476ac73a" and not layered:
+            if family=="476ac73a" and not (layered or paired_opaque):
                 bindings={t["param_hash"]:bindings["c8e8c282"] for t in donor["textures"]
                           if t["param_hash"] in ("c8e8c282","346394ea","7d4f12e2")}
             # A decal/detail reference can be active even on a flat

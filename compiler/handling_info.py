@@ -3,23 +3,115 @@ import hashlib
 import struct
 import zlib
 from late_vehicle_package import hash32
-from donor_profiles import PINS, require
+from donor_profiles import PINS
+from drive_profiles import Stream, require, SINGLE, LAYOUTS, original_keys, selected_slot
+from late_vehicle_package import directory, system
+
+
+_REFERENCE = {"phoenix":(190263312,2415),"deviant":(170303504,2406),
+              "schafter3":(193450000,2414),"italirsx":(176295952,2418)}
+
+
+def source(profile, archive=None):
+    if isinstance(profile,str) and profile in _REFERENCE:
+        return Stream(*_REFERENCE[profile],17840,PINS[profile][4])
+    return require(profile,archive).member
+
+
+def owner_id(name):
+    import mmh3
+    return mmh3.hash64(name.encode("ascii"), signed=False)[0]
+
+
+def owner_field(data):
+    """The stream owner and the inner handling ID are separate lookups."""
+    tables = directory(data)
+    if tuple((kind, size) for kind, size, _ in tables) not in LAYOUTS:
+        raise ValueError("Unexpected private handling owner layout")
+    # Identify the single owner by schema, not by searching for the donor hash.
+    return system(tables[1][2]) + 8
+
+
+def rekey(data, before, after):
+    field = owner_field(data)
+    if struct.unpack_from("<Q", data, field)[0] != owner_id(before):
+        raise ValueError("Incorrect private handling owner for " + before)
+    target = owner_id(after)
+    if not target or target == owner_id(before):
+        raise ValueError("Reserved handling owner")
+    struct.pack_into("<Q", data, field, target)
+
+
+def for_startup(resource, expected, model, profile, *, legacy):
+    """Upgrade an exact owner-only predecessor without changing any installed file."""
+    if resource == expected:
+        return expected
+    if legacy and len(resource) == len(expected):
+        old = bytearray(expected[16:])
+        rekey(old, model, profile)
+        if resource == expected[:16] + old:
+            return expected
+    raise ValueError("Incompatible private handling dependency: " + model + ". Compile and install again.")
+
+
+def session_current(provider, names):
+    """Don't reuse a once-valid provider with a shared handling owner."""
+    for name in names:
+        if not name or not name.isascii() or not name.replace("_", "").isalnum():
+            return False
+        path = provider/"sdk_addons"/(name+"_handlinginfo.zmt")
+        try:
+            if not 96 <= path.stat().st_size <= 65536:
+                return False
+            body = path.read_bytes()[16:]
+            if struct.unpack_from("<Q", body, owner_field(body))[0] != owner_id(name):
+                return False
+        except (OSError, ValueError, struct.error):
+            return False
+    return True
+
+
+def _read(archive, profile):
+    member=source(profile,archive)
+    with archive.open("rb") as stream:
+        stream.seek(member.offset)
+        obj=zlib.decompressobj()
+        try:
+            data=bytearray(obj.decompress(stream.read(member.stored),member.size+1))
+        except zlib.error as exc:
+            raise ValueError("Invalid local handling resource") from exc
+    if not obj.eof or obj.unused_data or len(data)!=member.size or hashlib.sha256(data).hexdigest()!=member.sha256:
+        raise ValueError("Unsupported local donor handlinginfo resource")
+    return data
+
+
+def linked_keys(archive, profile):
+    """Only keys actually linked from this authenticated vehicle may be remapped."""
+    from drive_profiles import entries
+    if archive is None:
+        from title_data import current_archive
+        archive=current_archive()
+    data=_read(archive,profile)
+    if struct.unpack_from("<Q",data,owner_field(data))[0] != owner_id(profile):
+        raise ValueError("Unknown handling source owner")
+    selected_slot(data,hash32(profile))
+    return frozenset(entries(data))
+
 
 def clone(archive, model, profile="phoenix"):
-    offset,size={"phoenix":(190263312,2415),"deviant":(170303504,2406),
-                 "schafter3":(193450000,2414),"italirsx":(176295952,2418)}[require(profile)]
-    with archive.open("rb") as stream:
-        stream.seek(offset)
-        data=bytearray(zlib.decompress(stream.read(size)))
-    if hashlib.sha256(data).hexdigest()!=PINS[profile][4]:
-        raise ValueError("Unsupported local donor handlinginfo resource")
+    data=_read(archive,profile)
     key=hash32(model)
-    if not key or key in {hash32(name) for name in PINS}:
+    if not key or key==hash32(profile) or key in original_keys().values():
         raise ValueError("Reserved handling ID")
-    # Two 528-byte groups, 16 controls and sixteen 32-byte slots per group.
-    # Single occupied slot. Preserve the linked 0x103 map and all value bytes.
-    start=14976
-    slot=start+528*((hash32(profile)>>7)&1)+16
+    start=system(directory(data)[0][2])
+    if start!=96+SINGLE[2][1]:
+        # A secondary key can belong to an existing stock profile. Keep the
+        # exact linked payload and offsets, but publish only our active key.
+        slot=selected_slot(data,hash32(profile))
+        struct.pack_into("<I",data,owner_field(data)+12,1)
+    else:
+        slot=start+528*((hash32(profile)>>7)&1)+16
+    rekey(data, profile, model)
     entry=data[slot:slot+32]
     if struct.unpack_from("<I",entry)[0]!=hash32(profile):
         raise ValueError("Unexpected donor handling ID")
@@ -32,14 +124,23 @@ def clone(archive, model, profile="phoenix"):
 
 
 
-def inspect_private(resource, model, profile="phoenix"):
+def inspect_private(resource, model, profile="phoenix", *, archive=None, allow_legacy=False):
     """Prove an identity-only clone still has every donor link and secondary byte."""
     key=hash32(model)
-    if not key or key in {hash32(name) for name in PINS}:
+    if not key or key==hash32(profile) or key in original_keys().values():
         raise ValueError("Reserved handling ID")
     data=bytearray(resource[16:])
-    if len(data)!=17840 or resource[:16]!=struct.pack("<4s4BII",b"RSC8",3,31,0,0,len(data),3):
+    member=source(profile,archive)
+    if len(data)!=member.size or resource[:16]!=struct.pack("<4s4BII",b"RSC8",3,31,0,0,len(data),3):
         raise ValueError("Invalid handling resource envelope")
+    if tuple((kind,n) for kind,n,_ in directory(data)) != SINGLE:
+        selected_slot(data,key,private=True)
+        if archive is None:
+            from title_data import current_archive
+            archive=current_archive()
+        if resource!=clone(archive,model,profile):
+            raise ValueError("Handling clone differs from the verified multi-entry donor data")
+        return key
     kind,length,ref=struct.unpack_from("<IIQ",data,16224)
     if (kind,length,ref)!=(0x101,1056,0x50000000+14976):
         raise ValueError("Unexpected handling map descriptor")
@@ -52,12 +153,14 @@ def inspect_private(resource, model, profile="phoenix"):
     data[group+16:group+48]=bytes(32)
     if data[start:start+1056]!=(bytes([128])*16+bytes(512))*2:
         raise ValueError("Unexpected additional handling entry")
-    donor=hash32(require(profile))
+    donor=hash32(profile)
     slot=start+528*((donor>>7)&1)
     data[slot]=donor&127
     struct.pack_into("<I",entry,0,donor)
     data[slot+16:slot+48]=entry
-    if hashlib.sha256(data).hexdigest()!=PINS[profile][4]:
+    if not (allow_legacy and struct.unpack_from("<Q",data,owner_field(data))[0]==owner_id(profile)):
+        rekey(data, model, profile)
+    if hashlib.sha256(data).hexdigest()!=member.sha256:
         raise ValueError("Handling clone differs from the verified linked donor data")
     return key
 

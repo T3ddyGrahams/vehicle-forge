@@ -40,6 +40,7 @@ REQUIRED = {STARTER, *STARTER_INPUTS, encoder.PACKAGE,"tools/encoder_release.py"
             "engine_sound/__init__.py","engine_sound/__main__.py","engine_sound/native/enginesynth.cpp",
             "engine_sound/native/telemetry.cpp","engine_sound/player.py","engine_sound/design.py","docs/ENGINE_SOUND.md",
             "vehicle_runtime/core.py","vehicle_runtime/platform_support.py","vehicle_runtime/stock_player.py","vehicle_runtime/stock_vfs.py",
+            "vehicle_runtime/stock-runtime.json",
             "vehicle_runtime/layered_startup.py","docs/DISTRIBUTION.md","docs/ENCODER-NOTICES.txt",
             "tools/build_player_component.py","tools/runner_adapter.py","tools/runner_architecture.py",
             *(f"tools/runner-patches/{name}.patch" for name in ("lmb","vodka-090","vodka-072","startup-archive-overlay")),

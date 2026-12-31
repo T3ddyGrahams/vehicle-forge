@@ -49,13 +49,18 @@ def stream_keys(models, handling):
     return keys
 
 
-def _validate_paths(layer, plan, layered):
+def _validate_paths(layer, plan, layered, *, native=False):
     """Reject paths VISE would silently skip before replacing any existing layer."""
     paths = [layer / name for name in plan]
     if layered and plan:
         paths.append(layer / ".vise_cache" / _cache_leaf(b""))
+        if native:
+            from .catalogue import NAME, STREAM_NAME
+            # Both adapter layouts must fit the native path budget.
+            paths.extend((layer / NAME, layer / STREAM_NAME))
     if any(len(str(path.absolute()).encode("utf-8")) > _MAX_PATH_BYTES for path in paths):
-        raise ValueError("VISE cannot load these files here. Choose a shorter workspace path.")
+        location = "runner" if native else "workspace"
+        raise ValueError(f"VISE cannot load these files here. Choose a shorter {location} path.")
 
 
 def _mounts(keys, private, layered):
@@ -83,7 +88,7 @@ def _check_patch(path, models, handling, fingerprint):
     return expected
 
 
-def _plan(provider, index):
+def _plan(provider, index, *, direct=False):
     keys = stream_keys(index["models"], index["handling"])
     lines = (provider / "resources.tsv").read_text(encoding="ascii").splitlines()
     if sorted(lines) != sorted(name + "\t" + key for name, key in keys.items()):
@@ -91,7 +96,25 @@ def _plan(provider, index):
     layered = index.get("layeredVfs") is True
     declaration = layered_startup.PATCH if layered else CHANGESET
     plan = _mounts(keys, index["handling"], layered)
-    expected = set(plan.values()) | {declaration, "resources.tsv", "vehicles.lang", "startup.deflate"}
+    from engine_audio import NAME, installed
+    sound = index.get("nativeAudio", {})
+    if not isinstance(sound,dict):
+        raise ValueError("Invalid audio selections")
+    if sound:
+        if (not layered or not set(sound) <= set(index["models"])
+                or installed(provider/NAME,index["models"])!=sound):
+            raise ValueError("Invalid native engine profiles")
+        plan[NAME] = NAME
+    if direct:
+        from .catalogue import STREAM_NAME
+        if not layered:
+            raise ValueError("A direct catalogue requires a layered mod session")
+        plan[STREAM_NAME] = STREAM_NAME
+    expected = set(plan.values()) | {declaration, "resources.tsv", "vehicles.lang"}
+    if not direct:
+        expected.add("startup.deflate")
+    from .session_audio import recipes
+    expected.update(recipes(index))
     if expected != set(index["stagedFiles"]):
         raise ValueError("Unexpected startup resource set")
     if layered:
@@ -110,7 +133,69 @@ def _plan(provider, index):
     return plan
 
 
-def stage_layer(provider: Path, destination: Path, *, body, revisions):
+def _scratch_destination(provider, destination):
+    """Only Vehicle Forge's own unpublished, single-use generation qualifies."""
+    owner = Path("VehicleForge/runtime/mods")
+    transaction = provider.parent
+    if (provider.name != ".compiled" or transaction.name != "next" or
+            not re.fullmatch(r"\.vf-install-[a-f0-9]{32}", transaction.parent.name) or
+            destination != transaction / owner):
+        raise ValueError("Expected disposable resources in the current mod transaction")
+    ordinary_path(provider)
+    return transaction.parent.parent / owner
+
+
+def finish_scratch(provider, destination, index, fingerprint):
+    """Retire only recorded remainders after the self-contained copy succeeds."""
+    from .session_audio import recipes
+    _scratch_destination(provider, destination)
+    ordinary_path(destination)
+    from .catalogue import STREAM_NAME
+    expected = {key: index["stagedFiles"][key] for key in
+                ("resources.tsv", "vehicles.lang", *recipes(index))}
+    if STREAM_NAME not in index["stagedFiles"]:
+        expected["startup.deflate"] = index["stagedFiles"]["startup.deflate"]
+    expected["index.json"] = fingerprint
+    folders = {parent for key in expected.keys() | index["stagedFiles"].keys()
+               for parent in Path(key).parents}
+    entries = list(scan(provider, Path(".")))
+    for path, rel, info in entries:
+        if info is None:
+            if rel not in folders:
+                raise ValueError("Unknown compiler scratch directory. Keep it for recovery.")
+            continue
+        if path.stat().st_nlink != 1 or expected.pop(rel.as_posix(), None) != digest(path):
+            raise ValueError("Compiler scratch files changed. Keep them for recovery.")
+    if expected:
+        raise ValueError("Incomplete compiler scratch data. Keep it for recovery.")
+    for path, _, info in reversed(entries):
+        ordinary_path(path)
+        if info is None:
+            path.rmdir()
+        else:
+            now = path.stat()
+            if now.st_nlink != 1 or (now.st_size, now.st_mtime_ns) != info:
+                raise ValueError("Compiler scratch file changed during retirement.")
+            path.unlink()
+
+
+def can_link_aliases(folder):
+    """Check the target directory itself. A volume may support links but deny their creation."""
+    from .filesystem import HARD_LINKS, volume_info
+    if not volume_info(folder)[1] & HARD_LINKS:
+        return False
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".vf-links-") as tmp:
+        first = Path(tmp) / "first"
+        first.touch()
+        try:
+            (Path(tmp) / "second").hardlink_to(first)
+        except OSError:
+            return False
+    return True
+
+
+def stage_layer(provider: Path, destination: Path, *, body, revisions, private_aliases=False,
+                consume_scratch=False, reserve=0, direct=False):
     """Stage only under a new private destination, after startup verification.
 
     The caller holds the package lock and supplies the expected body and revisions
@@ -132,18 +217,61 @@ def stage_layer(provider: Path, destination: Path, *, body, revisions):
             or index["revisions"] != revisions or actual.pop("index.json") != digest(provider / "index.json")
             or actual != index["stagedFiles"]):
         raise ValueError("Stale or changed startup snapshot")
-    plan = _plan(provider, index)
-    # Both native discovery paths use independent files. Count each destination.
+    if direct and not (consume_scratch and private_aliases):
+        raise ValueError("A direct catalogue requires a private mod transaction")
+    plan = _plan(provider, index, direct=direct)
+    # A self-contained generation can share identical stream/common names.
+    # This never links into the source, another generation, or a cache.
+    # Managed players continue to use independent copies.
+    if private_aliases and not index.get("layeredVfs"):
+        raise ValueError("Shared aliases require the self-contained mod layout")
+    if consume_scratch:
+        # The native loader only sees the published paths. Never charge the
+        # transaction's UUID or the local scratch prefix to its byte budget.
+        if not private_aliases:
+            raise ValueError("Expected disposable resources in the current mod transaction")
+        live = _scratch_destination(provider, destination)
+        _validate_paths(live, plan, True, native=True)
+    else:
+        _validate_paths(destination, plan, index.get("layeredVfs") is True, native=private_aliases)
     from .package_storage import require_space
-    require_space(destination.parent, sum((provider/src).stat().st_size for src in plan.values()) + 1024**2,
-                  "private VFS preparation")
+    sizes = {src: (provider / src).stat().st_size for src in set(plan.values())}
+    unique = sum(sizes.values())
+    aliases = sum(sizes[src] for src in plan.values()) - unique
+    links = private_aliases and aliases and can_link_aliases(destination.parent)
+    remaining = reserve + 1024**2 + (0 if consume_scratch else unique)
+    if not links:
+        remaining += aliases
+    require_space(destination.parent, remaining, "private VFS preparation")
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".vfs-") as tmp:
         layer = Path(tmp) / "mods"
         layer.mkdir()
+        written = {}
         for relative, source in sorted(plan.items()):
             target = layer / relative
             target.parent.mkdir(exist_ok=True, parents=True)
-            copy_verified(provider / source, target)
+            existing = written.get(source)
+            if private_aliases and existing is not None:
+                if links:
+                    try:
+                        target.hardlink_to(existing)
+                    except OSError:
+                        # If permissions change, reserve every remaining alias
+                        # plus the catalogue before falling back to copies.
+                        links = False
+                        remaining += aliases
+                if not links:
+                    require_space(layer, remaining, "additional VFS paths")
+                    copy_verified(existing, target)
+                    remaining -= sizes[source]
+                aliases -= sizes[source]
+            else:
+                if consume_scratch:
+                    (provider / source).rename(target)
+                else:
+                    copy_verified(provider / source, target)
+                    remaining -= sizes[source]
+                written[source] = target
             if digest(target) != actual[source]:
                 raise ValueError("Changed during VFS preparation: " + source)
         layer.rename(destination)
@@ -198,6 +326,7 @@ def _cache_leaf(raw_patch):
 
 
 def _inventory(layer, *, layered=False):
+    from engine_audio import NAME, installed
     files, directories, cache = {}, set(), set()
     for path, relative, info in scan(layer, Path(".")):
         name = relative.as_posix()
@@ -208,7 +337,7 @@ def _inventory(layer, *, layered=False):
         elif layered and relative.parent == Path(".vise_cache"):
             cache.add(path.name)
         else:
-            if path.suffix not in (".meta", ".zft", ".zmt", "") and not (layered and name == layered_startup.PATCH):
+            if path.suffix not in (".meta", ".zft", ".zmt", "") and not (layered and name in (layered_startup.PATCH, NAME)):
                 raise ValueError("Unexpected file in private VFS layer")
             files[name] = digest(path)
     if layered:
@@ -220,6 +349,9 @@ def _inventory(layer, *, layered=False):
 
         models, handling = owners("_vehicleinfostr.zmt"), owners("_handlinginfo.zmt")
         plan = _mounts(stream_keys(models, handling), handling, True)
+        if NAME in files:
+            installed(layer/NAME,models)
+            plan[NAME] = NAME
         if set(files) != set(plan):
             raise ValueError("Unexpected files in the private VFS layer")
         allowed = {"."} | {parent.as_posix() for name in plan for parent in Path(name).parents}

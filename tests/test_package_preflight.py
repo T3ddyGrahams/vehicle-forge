@@ -230,11 +230,25 @@ class PackagePreflight(unittest.TestCase):
             self.assertEqual([r[0] for r in _packages], ["another", "example"])
             space.update(main=321, tail=16)
             return b"fixture"
-        with patch.object(startup, "extend", side_effect=allocate) as extend:
+        with (patch.object(startup, "extend", side_effect=allocate) as extend,
+              patch.object(startup, "compressed_body", return_value=b"verified") as compress):
             report = self.report()
+            compress.assert_called_once()
+            self.assertEqual(compress.call_args.args[-1], b"fixture")
+            self.assertIn("Compressed startup block verified", " ".join(report["notes"]))
             self.assertEqual(report["errors"], [])
             self.assertIn("321 bytes", " ".join(report["notes"]))
             extend.assert_called_once()
+        with (patch.object(startup, "extend", side_effect=allocate),
+              patch.object(startup, "compressed_body", side_effect=StartupCapacityError("compressed block full"))):
+            self.assertIn("compressed block full", " ".join(self.report()["errors"]))
+            before = self.state()
+            with patch.object(library.shutil, "copyfile") as copy:
+                for review in (None, report["revisions"]):
+                    with self.assertRaisesRegex(StartupCapacityError, "compressed block full"):
+                        library.publish("example", self.source, self.base, reviewed=review)
+                copy.assert_not_called()
+            self.assertEqual(self.state(), before)
         with patch.object(startup, "extend", side_effect=StartupCapacityError("pool overflow")):
             self.assertIn("2 add-ons exceed", " ".join(self.report()["errors"]))
             before = self.state()

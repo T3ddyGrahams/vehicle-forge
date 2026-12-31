@@ -22,8 +22,11 @@ class WorkspacePicker(unittest.TestCase):
             dest = home.parent/"Ä 車"/"nested"
             moved = home.parent/"moved"
 
+            execute = QDialog.exec
             def visit(path, label):
                 def select(dialog):
+                    if dialog.windowTitle() == "Workspace storage":
+                        return execute(dialog)  # Run the real background task event loop.
                     folder = dialog.findChild(QComboBox,"workspaceLocation")
                     if folder:
                         folder.setEditText(str(path))
@@ -33,7 +36,8 @@ class WorkspacePicker(unittest.TestCase):
                     self.assertEqual(dialog.objectName(),"workspaceConfirmation")
                     controls = {b.text():b for b in dialog.findChildren(QPushButton)}
                     self.assertIn("Cancel",controls)
-                    self.assertEqual("Copy existing data" in controls, label!="Open existing workspace")
+                    for name in ("Copy and keep originals", "Use an empty workspace", "Move existing workspace…"):
+                        self.assertEqual(name in controls, label!="Open existing workspace")
                     controls[label].click()
                     return dialog.result()
                 previous = workspace_paths.location(home)
@@ -46,12 +50,12 @@ class WorkspacePicker(unittest.TestCase):
                     patch.object(QMessageBox,"warning",side_effect=AssertionError):
                 visit(dest,"Cancel")
                 self.assertFalse(dest.exists())
-                visit(dest,"Copy existing data")
+                visit(dest,"Copy and keep originals")
                 self.assertEqual((dest/"Projects/demo.txt").read_text(),"keep")
                 dest.rename(moved)
                 visit(moved,"Open existing workspace")
                 visit(home,"Open existing workspace")
-                visit(dest,"Use without copying")
+                visit(dest,"Use an empty workspace")
                 self.assertFalse((dest/"Projects/demo.txt").exists())
                 visit(moved,"Open existing workspace")
                 self.assertEqual((moved/"Projects/demo.txt").read_text(),"keep")

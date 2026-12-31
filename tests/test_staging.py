@@ -85,6 +85,41 @@ class StartupStaging(unittest.TestCase):
         self.assertEqual(project.load(self.profile)["lastBody"], hashlib.sha256(b"new").hexdigest())
         self.assert_clean()
 
+    def test_only_declared_identical_engine_data_can_reuse_a_snapshot(self):
+        from engine_audio import NAME
+        from vehicle_runtime import restore_storage as store
+        def generate(folder, _base):
+            (folder/"startup.deflate").write_bytes(self.new)
+            (folder/NAME).parent.mkdir(parents=True)
+            (folder/NAME).write_bytes(b"engine definitions")
+            project.save(folder/"index.json", dict(layeredVfs=True, models=["test_car"],
+                nativeAudio={"test_car":"voice"},
+                stagedFiles={name:project.digest(folder/name) for name in ("startup.deflate", NAME)}))
+            return hashlib.sha256(b"new").hexdigest()
+        self.compile.side_effect = generate
+        reference_host.stage()
+        backup = reference_host.stage()
+        self.assertEqual(reference_host.stage(),backup)
+        copy = backup/"provider"
+        self.assertTrue(store.equivalent(copy, self.provider))
+        self.assertFalse((copy/NAME).samefile(self.provider/NAME))
+        (copy/NAME).write_bytes(b"edited")
+        self.assertFalse(store.equivalent(copy, self.provider))
+        (copy/NAME).write_bytes((self.provider/NAME).read_bytes())
+        approved = project.load(copy/"index.json")
+        for patch_data in (dict(layeredVfs=False),dict(nativeAudio={}),dict(models=["other_car"]),
+                dict(nativeAudio=["test_car"]), dict(stagedFiles={})):
+            project.save(copy/"index.json",{**approved,**patch_data})
+            with self.assertRaises(ValueError):
+                store._inventory(copy)
+        project.save(copy/"index.json",approved)
+        extra = (copy/NAME).with_name("other.rel")
+        extra.write_bytes(b"unrecognized")
+        approved["stagedFiles"][extra.relative_to(copy).as_posix()]=project.digest(extra)
+        project.save(copy/"index.json",approved)
+        with self.assertRaises(ValueError):
+            store._inventory(copy)
+
     def test_repeated_snapshot_reuses_verified_rollback_without_sharing(self):
         def generate(folder, _base):
             (folder/"startup.deflate").write_bytes(self.new)

@@ -70,3 +70,31 @@ def encode_meshlets(positions, indices, *, joint_width=1):
     output.extend(vertex_ids)
     output.extend(bytes(-len(output)%16))
     return bytes(output)
+
+
+def decode_triangles(data, count):
+    """Recover global triangle IDs from Forge's rigid GPU meshlets."""
+    import numpy as np
+    if len(data) < 12:
+        raise ValueError("Truncated meshlet header")
+    header, faces, entries = struct.unpack_from("<III", data)
+    groups = header & 0x1ffff
+    words = 12 + groups*16
+    remap = words + faces*4
+    if not (0 < groups <= 2048 and 0 < faces <= groups*128 and
+            0 < entries <= 65535 and remap+entries*2 <= len(data)):
+        raise ValueError("Invalid meshlet extents")
+    start = np.frombuffer(data,"<u2",groups*8,12).reshape(-1,8)
+    sizes = ((start[:,0,None] >> [0,7]) & 127)+1
+    if (not np.array_equal(start[:,2:4], sizes.cumsum(axis=0)-sizes)
+            or tuple(sizes.sum(axis=0)) != (entries, faces)):
+        raise ValueError("Invalid meshlet ranges")
+    links = np.frombuffer(data,"<u2",entries,remap)
+    packed = np.frombuffer(data,"<u4",faces,words)
+    group = packed >> 21
+    if not np.array_equal(group, np.repeat(np.arange(groups), sizes[:,1])):
+        raise ValueError("Invalid meshlet group")
+    local = (packed[:,None] >> [0,7,14]) & 127
+    if (local >= sizes[group,:1]).any() or links.max() >= count:
+        raise ValueError("Invalid meshlet vertex index")
+    return links[start[group,2:3]+local]

@@ -23,9 +23,9 @@ DETAILS = ("Python 3.12.10 from python.org when needed (10.6 MiB). "
            "The eight Python 3.12 downloads from pypi.org total about 102 MiB. "
            "The private runtime, editor and cached archives used about 413 MiB on the test PC. "
            "Other versions can differ. PyPI wheel cache in "
-           "%LOCALAPPDATA%\\VehicleForge\\Studio\\wheels\n"
+           "the selected workspace under Studio/wheels\n"
            "Compiler inputs are locked in compiler/texture_dictionary/Cargo.lock. "
-           "Build outputs stay in %LOCALAPPDATA%\\VehicleForge\\Compiler.\n"
+           "Compiler files use the selected workspace under Compiler.\n"
            + "\n".join(url+"\nSHA-256 "+pin for url,pin in setup_sources.TOOLS.values())
            + "\n" + "\n".join(f"https://pypi.org/project/{name}/{version}/  SHA-256 {pin}"
                               for name,version,pin in bootstrap.pins()))
@@ -90,9 +90,7 @@ class SystemPage(QWidget):
         outer.setContentsMargins(20,16,20,16)
         head = QHBoxLayout()
         outer.addLayout(head)
-        head.addWidget(label("System / Runtimes", bold=True))
-        head.addSpacing(14)
-        self.summary = label("Checking…", muted=True)
+        self.summary = label("Components", bold=True)
         head.addWidget(self.summary, 1)
         self.retry = QPushButton("Check again")
         self.retry.clicked.connect(self.refresh)
@@ -110,13 +108,14 @@ class SystemPage(QWidget):
         outer.addWidget(self.detail)
         foot = QHBoxLayout()
         outer.addLayout(foot)
-        show = QPushButton("Show details")
+        show = QPushButton("Details")
         show.setCheckable(True)
         show.toggled.connect(self.detail.setVisible)
+        show.setToolTip("View versions, download sources and file checks.")
         foot.addWidget(show)
         foot.addStretch()
         foot.addWidget(self.build)
-        self.bulk = QPushButton("Install all missing requirements")
+        self.bulk = QPushButton("Install missing components")
         foot.addWidget(self.bulk)
         self.bulk.hide()
         self.bulk.clicked.connect(self.install_selected)
@@ -149,7 +148,7 @@ class SystemPage(QWidget):
             self.failure = work.diagnostics
             self.detail.setPlainText(DETAILS+"\n"+self.failure)
             reason = str(work.error).splitlines()[0] if str(work.error).splitlines() else "Check your files and retry."
-            self.progress.setText("Setup stopped. " + reason[:165] + " See Show details. Your projects are safe.")
+            self.progress.setText("Setup stopped. " + reason[:165] + " See Details.")
         return work
 
     def checked(self):
@@ -160,41 +159,55 @@ class SystemPage(QWidget):
         pane = QWidget()
         lay = QVBoxLayout(pane)
         lay.setSpacing(10)
-        details = [DETAILS, self.failure]
-        for group, title in enumerate(("Studio Requirements", "Vehicle Compiler", "GTA V Import")):
+        details = []
+        for group, title in enumerate(("Studio", "Vehicle compiler", "GTA V import")):
             if self.feature and group != (1 if self.feature=="build" else 2):
                 continue
             items = [r for r in self.rows if r[0]==group]
-            total = sum(r[5]=="Installed" for r in items)
-            caption = label(f"{title}     {total} / {len(items)}", bold=True)
-            caption.setStyleSheet("color:#70dec9;border-top:1px solid #334650;padding-top:8px")
-            lay.addWidget(caption)
-            if group==1 and total<len(items):
-                lay.addWidget(label(COST, muted=True))
+            if not items:
+                continue
+            missing = [r for r in items if r[5] != "Installed"]
+            details.append(title)
+            for _,name,note,feature,version,state,info in items:
+                details.append(f"{name}  {version or state}  {note}\n{info}")
+            row = QHBoxLayout()
+            lay.addLayout(row)
+            row.addWidget(label(title, bold=True), 1)
+            state = ("Check failed" if any(r[5]=="Check failed" for r in missing) else
+                     "Missing" if missing else "Installed")
+            status = label(state)
+            status.setObjectName("error" if missing else "success")
+            row.addWidget(status)
+            if group==1 and any("images only" in r[4] for r in items):
+                lay.addWidget(label("This compiler supports images only.", muted=True))
+            if group==2:
+                reader = reader_policy.BUILTIN+" "+reader_policy.archive_status()
+                details.append(reader)
+                if missing:
+                    lay.addWidget(label("Extract the complete Studio ZIP again.", muted=True))
+                elif self.feature:
+                    lay.addWidget(label("Supports unencrypted Legacy and Enhanced vehicles.", muted=True))
+            if group==1 and missing:
+                details.append(COST)
+                lay.addWidget(label("Developer tools may need about 7 GB. Review any Microsoft license and "
+                                    "Windows approval prompts. You can keep editing.", muted=True))
                 if setup_sources.build_id() in setup_sources.LOCAL_BUILDS:
                     reuse = QPushButton("Use verified local compiler…")
                     reuse.clicked.connect(self.select_compiler)
                     lay.addWidget(reuse)
-            if group==2:
-                lay.addWidget(label(reader_policy.BUILTIN+" "+reader_policy.archive_status(), muted=True))
-            for _,name,note,feature,version,state,info in items:
-                good = state=="Installed"
-                details.append(f"{name}  {version or state}  {note}\n{info}")
-                row = QHBoxLayout()
-                lay.addLayout(row)
-                names = QVBoxLayout()
-                names.setSpacing(2)
-                names.addWidget(label(("✓  " if good else "○  ")+name+"  "+version, bold=True))
-                names.addWidget(label(note, muted=True))
-                row.addLayout(names, 1)
-                status = label(state)
-                status.setStyleSheet("color:"+("#75e4a8" if good else "#edbf7a"))
-                row.addWidget(status)
-                if not good and feature!="reader":
-                    action = QPushButton({"build":"Set up vehicle compiler"}
-                                         .get(feature,"Retry" if info else "Download && install"))
-                    action.clicked.connect(lambda _,f=feature:self.install([f]))
-                    row.addWidget(action)
+            for _,name,note,feature,version,state,info in missing:
+                if feature=="reader":
+                    continue
+                line = QHBoxLayout()
+                lay.addLayout(line)
+                if feature=="core":
+                    line.addWidget(label(name), 1)
+                action = QPushButton({"build":"Set up vehicle compiler"}
+                                     .get(feature,"Retry" if info else "Download && install"))
+                action.setToolTip(note)
+                action.clicked.connect(lambda _,f=feature:self.install([f]))
+                line.addWidget(action)
+        details.extend((DETAILS, self.failure))
         lay.addStretch()
         self.scroll.setWidget(pane)
         self.detail.setPlainText("\n".join(details))
@@ -205,7 +218,8 @@ class SystemPage(QWidget):
         features = ["core"] + (["build"] if self.build.isChecked() else [])
         required = [r for r in self.rows if r[3] in features]
         passed = sum(r[5]=="Installed" for r in required)
-        self.summary.setText(f"{passed} of {len(required)} required checks passed")
+        shown = [r for r in self.rows if not self.feature or r[3]==self.feature]
+        self.summary.setToolTip(f"{sum(r[5]=='Installed' for r in shown)} of {len(shown)} checks passed")
         self.build.setVisible(not self.feature and any(r[3]=="build" and r[5]!="Installed" for r in self.rows))
         self.bulk.setVisible(not self.feature and passed < len(required))
 

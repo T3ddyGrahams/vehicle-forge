@@ -74,6 +74,27 @@ class ConversionReportTests(unittest.TestCase):
         report.record("High", self.writer, self.ref, self.compiler)
         return report
 
+    def test_generated_back_requires_an_exact_reverse_and_is_reported_separately(self):
+        points = [(0.,0.,0.), (0.,1.,0.), (1.,0.,0.)]
+        normals = [(0.,0.,-1.)]*3 + [(0.,0.,1.)]*3
+        self.writer.section_backs = {}
+        def encode(ix):
+            def geometry(pts, ns, streams, indices, joint, family):
+                self.assertNotIn("_undertrayBack", streams)
+                return 512, None
+            self.writer.geometry = geometry
+            uv = {"_origin": [(0,3,0)]*6, "_undertrayBack": [False]*3 + [True]*3}
+            DrawableWriter.encode_section(self.writer, (points*2, normals, uv, ix, 1, 0))
+        encode([0,1,2,3,5,4])
+        section = self.record().data["tiers"]["High"]["levels"][0][0]
+        self.assertEqual((section["triangles"],section["generatedBackfaces"]), (2,1))
+        for bad in ([0,1,2,3,4,5], [0,1,2,3,5,4,3,5,4], [0,1,2,0,5,4]):
+            with self.assertRaisesRegex(ValueError, "undertray"):
+                encode(bad)
+        normals[5] = (0.,0.,-1.)
+        with self.assertRaisesRegex(ValueError, "undertray"):
+            encode([0,1,2,3,5,4])
+
     def test_glass_subset_keeps_original_primitive_and_native_shader_evidence(self):
         self.writer.section_sources.clear()
         uv = {"_origin": [(0, 3, 0)]*4}

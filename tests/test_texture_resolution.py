@@ -34,6 +34,23 @@ class TextureResolutionTests(unittest.TestCase):
         self.assertEqual(lookup.lookup("pan")["status"],"missing")
         self.assertEqual(lookup.lookup("elsewhere/panel")["status"],"missing")
 
+    def test_reverse_hash_requires_unique_source_across_all_slots(self):
+        lookup = self.manifest({"hash_10c1c125.dds":"0.png","hash_34c6a242":"1.png"})
+        lookup.register_requests(["panel", "panel.dds", "tex_23540", "tex_27284"])
+        for name in ("panel", "panel.dds"):
+            self.assertEqual(lookup.lookup(name)["texture"],"hash_10c1c125.dds")
+        for name in ("tex_23540","tex_27284"):
+            self.assertEqual(lookup.lookup(name)["status"],"ambiguous")
+        lookup = self.manifest({"hash_34c6a242":"1.png", "tex_27284":"2.png"})
+        lookup.register_requests(["tex_23540","tex_27284"])
+        self.assertEqual(lookup.lookup("tex_27284")["texture"],"tex_27284")
+        self.assertEqual(lookup.lookup("tex_23540")["status"],"ambiguous")
+        self.assertEqual(lookup.lookup("folder/tex_27284")["status"],"missing")
+
+    def test_stem_hash_for_dictionary_entries_with_dds_extension(self):
+        lookup=self.manifest({"Panel.dds":"2.dds"})
+        self.assertEqual(lookup.lookup("hash_10c1c125")["texture"],"panel.dds")
+
     def test_duplicates_in_one_dictionary_are_distinct_from_shadowing(self):
         lookup = self.manifest({"A":"0.dds","b":"1.dds","c":"2.dds","C":"3.dds"},
                                {"A":["model.yft","1.ytd"],"b":["1.ytd","1.ytd"]})

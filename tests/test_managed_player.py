@@ -106,6 +106,7 @@ class ManagedPlayer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Clean Launch"):
                 launch_environment({key: "1"})
         inherited = dict(VISE_NOTIFY_ONLY="1", VISE_STARTUP_RESOURCES="stale",
+                         VISE_FORGE_SESSION_RESOURCES="foreign", VISE_FORGE_TRACE_METADATA="1",
                          VEHICLE_FORGE_STARTUP_ARCHIVE="wrong", LARP_MODS_DIR="foreign",
                          LARP_PIPELINE_CACHE_DIR="stale", LARP_HDR_AUTO="1", LARP_UNFOCUSED_FPS="30")
         self.assertEqual(launch_environment(inherited), {"LARP_HDR_AUTO": "1", "LARP_UNFOCUSED_FPS": "30"})
@@ -325,6 +326,55 @@ class ManagedPlayer(unittest.TestCase):
                     settings = Path(current["LARP_CONFIG"])
                     self.assertEqual(settings, session / "lmb.toml")
                     self.assertEqual(settings.read_bytes(), (source / "lmb.toml").read_bytes())
+
+    def test_partial_lmb_settings_reuse_verified_title_after_update_restart_and_move(self):
+        source = self.inputs("lmb-0.8.1")
+        game = self.root / "GameData on other volume"
+        game.mkdir()
+        host = self.prepare()
+        cfg = source / "lmb.toml"
+        settings = "[meta]\nconsole = 'series-s'\n"
+        for name, body in (("initial", None), ("initial", settings), ("initial", settings),
+                           ("moved", settings + "game_dir = '  '\n"), ("moved", "[graphics]\n"),
+                           ("moved", settings + f"game_dir = '{game}'\n")):
+            with self.subTest(name=name, body=body):
+                if body is not None:
+                    cfg.write_text(body, encoding="utf-8-sig")
+                session = self.root / name / "Player/session"
+                provider = session / runners.PROVIDER
+                provider.mkdir(parents=True, exist_ok=True)
+                (session / "cache").mkdir(exist_ok=True)
+                before = snapshot(source)
+                env = dict(LARP_DATA_DIR=str(session / "data"), LARP_CACHE_DIR=str(session / "cache"))
+                options = []
+                self.assertEqual(runner_storage.reuse(host, game, env, lambda _: None, provider,
+                                                       play_options=options), provider)
+                if body is None:
+                    self.assertNotIn("LARP_CONFIG", env)
+                else:
+                    self.assertEqual(Path(env["LARP_CONFIG"]), session / "lmb.toml")
+                    self.assertEqual(Path(env["LARP_CONFIG"]).read_bytes(), cfg.read_bytes())
+                    if "series-s" in body:
+                        self.assertIn("series-s", options)
+                self.assertEqual(snapshot(source), before)
+                self.assertEqual(env["LARP_DATA_DIR"], str(session / "data"))
+
+    def test_unset_portable_game_is_not_permission_to_write_shared_launcher(self):
+        source = self.inputs()
+        host = self.prepare()
+        game = self.root / "Original"
+        game.mkdir()
+        for folder in ("cache", "data"):
+            (source / folder).mkdir()
+        paths = dict(larpExe=str(self.stock), dataDir=str(source / "data"), cacheDir=str(source / "cache"))
+        cfg = source / "launcher-config.json"
+        save(cfg, dict(paths=paths))
+        self.assertIsNone(runner_storage.launcher_storage(host, game))
+        self.assertEqual(runner_storage.launcher_storage(host, game, fresh=True)[0], self.stock)
+        save(cfg, dict(paths=dict(paths, gameDir=str(self.root))))
+        self.assertIsNone(runner_storage.launcher_storage(host, game, fresh=True))
+        from vehicle_runtime.stock_player import launch_environment
+        self.assertNotIn("LARP_GAME_DIR", launch_environment({"LARP_GAME_DIR": "unrelated"}))
 
     def component_fixture(self, target="lmb-0.8.1", remote=False):
         root = self.inputs(target)

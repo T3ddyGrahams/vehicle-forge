@@ -5,10 +5,10 @@
 <g font-family="Segoe UI, Arial, sans-serif">
 <text x="24" y="31" fill="#f1f7fa" font-size="23" font-weight="650" text-anchor="start">Development progress</text>
 <text x="355" y="31" fill="#76e0d1" font-size="17" font-weight="600" text-anchor="start">66 of 116 criteria met (57%)</text>
-<text x="976" y="31" fill="#a9c1cd" font-size="13" font-weight="400" text-anchor="end">Local preview on base 08246b9cc8b0</text>
+<text x="976" y="31" fill="#a9c1cd" font-size="13" font-weight="400" text-anchor="end">Local preview on base b1e9ac99ed77</text>
 <text x="976" y="75" fill="#a9c1cd" font-size="13" font-weight="400" text-anchor="end">Last green CI unknown</text>
 <text x="24" y="54" fill="#b8cbd7" font-size="14" font-weight="400" text-anchor="start">Implementation = fulfilled criteria  |  Native = gameplay-validated / native-required</text>
-<text x="24" y="75" fill="#a9c1cd" font-size="13" font-weight="400" text-anchor="start">Regression status: not recorded (no per-test results)</text>
+<text x="24" y="75" fill="#a9c1cd" font-size="13" font-weight="400" text-anchor="start">Regression status: incomplete (no per-test results)</text>
 <text x="24" y="104" fill="#76e0d1" font-size="15" font-weight="650" text-anchor="start">Native vehicle functionality</text>
 <text x="24" y="126" fill="#e5edf3" font-size="14" font-weight="550" text-anchor="start">Native vehicle registration</text>
 <text x="488" y="126" fill="#e5edf3" font-size="14" font-weight="400" text-anchor="end">50%  (2/4)</text>

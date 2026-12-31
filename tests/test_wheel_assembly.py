@@ -221,6 +221,12 @@ class WheelAssembly(unittest.TestCase):
                     points = mesh*[side,1,1]*scale
                     self.assertEqual(classify("wheel",points,scale),{role})
             self.assertEqual(classify("hub",ring(.21,.56,.11)*scale,scale),{"brakediscs"})
+            for sign in (-1,1):
+                face=sign*.33
+                outer_hub=(ring(.21,.56,.06)+[face,0,0])*scale
+                self.assertEqual(classify("hub",outer_hub,scale,outer_face=face*scale),{"rims"})
+                self.assertEqual(classify("hub",outer_hub,scale,outer_face=-face*scale),{"brakediscs"})
+                self.assertEqual(classify("brakediscs",outer_hub,scale,outer_face=face*scale),{"brakediscs"})
             self.assertEqual(classify("hub",(ring(.1,.2,.1)+[0,0,.4])*scale,scale),{"calipers"})
 
     def test_solid_disc_fan_requires_corroborating_caliper_geometry(self):
@@ -240,7 +246,7 @@ class WheelAssembly(unittest.TestCase):
         keys = dict(rims=hash32("rim_uni_70_sports_003"),tyres=hash32("tyre_muscle_002"),
                     brakediscs=hash32("brakedisc_std_001"),calipers=hash32("caliper_2pot_001"))
         stock = list(keys.values())+[hash32("unrelated")]
-        families = wheel_choices({})
+        families = wheel_choices({}, [(v,hash32(k)) for k,v in keys.items()])
         self.assertFalse(replaced_wheel_parts(stock,families,()))
         for count in range(1,5):
             for subset in combinations(keys,count):
@@ -260,7 +266,8 @@ class WheelAssembly(unittest.TestCase):
         fixed = [0x84d34f89,hash32("brakedisc_std_001"),hash32("caliper_2pot_001"),
                  hash32("tyre_muscle_002"),hash32("rim_uni_70_sports_003")]
         stock = fixed + [hash32("body")]
-        choices = wheel_choices({hash32("calipers_rear"):{hash32("caliper_2pot_001_rear")}})
+        records = list(zip(fixed,map(hash32,("calipers_rear","brakediscs","calipers","tyres","rims"))))
+        choices = wheel_choices({hash32("calipers_rear"):{hash32("caliper_2pot_001_rear")}},records)
         for installed in (stock, list(reversed(stock))):
             self.assertEqual(replaced_wheel_parts(installed,choices,FAMILIES),set(fixed))
             self.assertEqual(replaced_wheel_parts(installed,choices,{"rims","calipers"}),
@@ -272,11 +279,12 @@ class WheelAssembly(unittest.TestCase):
 
     def test_retained_brakes_fit_each_hub_without_resizing_imported_parts(self):
         from wheel_assembly import retained_brake_scales, WheelPlan
-        from vehicle_fit import NATIVE_BRAKE_SCALE
         bones, samples, radii = [], {}, {}
         for i,c in enumerate(sorted(CORNERS)):
             pivot = np.array([3*i,-1,2])
             bones.append(dict(name="wheel_"+c,index=i,pivot=pivot))
+            for j,part in enumerate(("brakedisc","caliper"),1):
+                bones.append(dict(name=part+"_"+c,index=10*j+i))
             samples[i]=(pivot+np.array([[0,0,r] for r in (.01,.27,.28,.39,.4)]),None)
             radii[c]=(.8,.56) if c[1]=="f" else (.6,.28)
             if c[1]=="f":
@@ -290,7 +298,7 @@ class WheelAssembly(unittest.TestCase):
         self.assertEqual(len(calipers),4)
         self.assertEqual(fit(),{**discs,**calipers})
         for c in CORNERS:
-            factor = NATIVE_BRAKE_SCALE * (1 if c[1]=="f" else .5)
+            factor = 1 if c[1]=="f" else .5
             self.assertAlmostEqual(discs["brakedisc_"+c],factor)
             self.assertAlmostEqual(calipers["caliper_"+c],factor)
 
@@ -302,6 +310,7 @@ class WheelAssembly(unittest.TestCase):
         bones, samples, radii = [], {}, {}
         for i,c in enumerate(sorted(CORNERS)):
             bones.append(dict(name="wheel_"+c,index=i,pivot=np.zeros(3)))
+            bones.append(dict(name="brakedisc_"+c,index=10+i))
             samples[i]=(np.array([[0,0,r] for r in (.2,.25,.39,.4)]),None)
             radii[c]=(.4,.25) if c[1]=="f" else (.3,.2)
         for imported,ratio in (("rims",.8),("tyres",.75)):

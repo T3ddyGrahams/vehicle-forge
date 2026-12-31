@@ -139,20 +139,54 @@ class Header(c.Structure):
                 ("next", c.c_void_p), ("reserved", c.c_size_t)]
 
 
+class _WaveCaps(c.Structure):
+    """WAVEOUTCAPSW as returned by the existing WinMM playback backend."""
+    _fields_ = [("manufacturer", w.WORD), ("product", w.WORD), ("version", w.DWORD),
+                ("name", w.WCHAR * 32), ("formats", w.DWORD), ("channels", w.WORD),
+                ("reserved", w.WORD), ("support", w.DWORD)]
+
+
+def preview_devices(winmm=None):
+    """Map unique output descriptions to current WinMM indices without opening a device.
+
+    Windows can reorder the indices after a reconnect. Never persist one or
+    silently route an explicit choice to a different device on ambiguity.
+    """
+    if winmm is None:
+        if not hasattr(c, "WinDLL"):
+            return {}
+        winmm = c.WinDLL("winmm")
+    found = {}
+    for index in range(winmm.waveOutGetNumDevs()):
+        caps = _WaveCaps()
+        if winmm.waveOutGetDevCapsW(index, c.byref(caps), c.sizeof(caps)) or not caps.name:
+            continue
+        key = f"{caps.manufacturer}.{caps.product}.{caps.name}"
+        found[key] = (index, caps.name) if key not in found else None
+    return {key: pair for key, pair in found.items() if pair is not None}
+
+
 class Output:
     """Queue of 10 ms buffers. It starts with five and grows by one after every dropout, so a busy PC gets a little more delay
     instead of gaps."""
 
-    def __init__(self, depth=5, most=12):
+    def __init__(self, depth=5, most=12, *, preview_device=""):
         self.winmm, self.device, self.depth = c.WinDLL("winmm"), c.c_void_p(), depth
         layout = Format(1, 2, RATE, RATE * 4, 4, 16, 0)
-        if self.winmm.waveOutOpen(c.byref(self.device), -1, c.byref(layout), None, None, 0):
+        device_id = -1
+        if preview_device:
+            choice = preview_devices(self.winmm).get(preview_device)
+            if choice is None:
+                raise OSError("Preview device unavailable. Choose an output in Settings > Audio.")
+            device_id = choice[0]
+        if self.winmm.waveOutOpen(c.byref(self.device), device_id, c.byref(layout), None, None, 0):
             raise OSError("No audio device")
         self.ring, self.index, self.streak, self.blocks, self.dropouts = [], 0, 0, 0, 0
         for _ in range(most):
             data = c.create_string_buffer(BLOCK * 4)
             header = Header(c.addressof(data), BLOCK * 4)
             if self.winmm.waveOutPrepareHeader(self.device, c.byref(header), c.sizeof(header)):
+                self.close()
                 raise OSError("The audio device refused a buffer")
             self.ring.append((data, header))
 

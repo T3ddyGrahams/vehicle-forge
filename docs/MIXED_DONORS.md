@@ -12,7 +12,7 @@ For title 1.0.2.1. Phoenix remains the default. Deviant keeps its existing movin
 
 ## Implementation
 
-The startup compiler uses the existing per-model donor map. Schafter3 has seven handling children and Itali RSX has eight. The handling writer checks the source coefficients before applying per-model changes. The component linker checks donor-specific root, part and slot counts. Itali RSX shifts pool indices after the fourth pool and has a shorter linked directory. Each additional catalog is read from the matching local levels archive once per donor per compilation and checked against its pinned digest. No external catalog variables are needed.
+The startup compiler uses the existing per-model donor map. Schafter3 has seven handling children and Itali RSX has eight. The handling writer checks the source coefficients before applying per-model changes. The component linker checks each profile’s ordered block types, record sizes, root references, part count and slot map. Itali RSX omits the optional block after the fourth pool and has a shorter linked directory. Each declared slot group spans 272 bytes. All four supported profiles still require two groups. A synthetic four-group test exercises the linker without enabling another donor. Each additional catalog is read from the matching local levels archive once per donor per compilation and checked against its pinned digest. No external catalog variables are needed.
 
 Studio uses a fixed body for the two additional profiles. Animated custom packages from earlier experiments require a separate port with explicit panel ownership. Do not remove panel validation to load an old build. Donor selection alone does not validate occupant fit, gameplay or the maximum number of simultaneous add-ons.
 

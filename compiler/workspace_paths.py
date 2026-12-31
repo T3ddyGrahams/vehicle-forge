@@ -70,6 +70,18 @@ def cache_root(home):
     return root
 
 
+def inactive_project(home, file):
+    """External projects stay editable. Never silently write back to a former managed library."""
+    if not file:
+        return False
+    data = state(home)
+    selected = root(home)
+    for folder in (home, *map(Path, data["locations"].values())):
+        if folder != selected and any(Path(file).is_relative_to(folder/name) for name in ("Projects", "Recovery")):
+            return True
+    return False
+
+
 def root(home):
     data = state(home)
     key = data["active"]

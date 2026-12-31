@@ -37,10 +37,19 @@ def inputs(p, paths):
     files = {"archive": Path(paths["archive"]), "encoder": encoder_path()}
     files.update({"asset/" + file.relative_to(source.parent).as_posix(): file for file in assets})
     files.update({"reference/" + x.name: x for x in reference.iterdir() if x.is_file()})
+    from donor_profiles import PINS
+    donor=p.get("template","phoenix")
+    if donor not in PINS:
+        from donor_workspace import folder, files as donor_files
+        bundle=folder(donor)
+        files.update({"donor/"+name:bundle/name for name in donor_files(donor)})
     for name in ("compiler", "research", "studio", "vehicle_runtime", "tools"):
         files.update({path.relative_to(project.ROOT).as_posix(): path
                       for path in (project.ROOT/name).glob("*")
                       if path.suffix in (".py", ".json") and not path.name.startswith("test_") and path.is_file()})
+    if p.get("config", {}).get("engine_sound_mode") == "synthesized":
+        for name in ("settings.py", "design.py"):
+            files["engine_sound/" + name] = project.ROOT / "engine_sound" / name
     stamps = {path: _stamp(path) for path in [*files.values(), index]}
     # Content and logical names survive a workspace move. Paths alone do not
     # attest to the inputs. In particular, verify even the large stock archive.

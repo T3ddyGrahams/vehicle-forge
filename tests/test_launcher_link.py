@@ -254,6 +254,32 @@ class LauncherLink(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner_storage.lmb_storage(stock,self.root)
 
+    def test_legacy_lmb_game_hint_is_a_cross_check_not_a_launch_target(self):
+        stock = self.root/"bin/larp.exe"
+        stock.parent.mkdir()
+        stock.touch()
+        settings = self.root/"lmb.toml"
+        cache = f"cache_dir = '{self.root / 'cache'}'\n"
+        settings.write_text("[meta]\n" + cache)
+        read = runner_storage.lmb_storage
+        self.assertIsNone(read(stock, self.game))
+        with self.assertRaisesRegex(ValueError, "Runner setup"):
+            read(stock, None, private=True)
+        hint = self.root/"game-dir.txt"
+        hint.write_text(str(self.title) + "\n", encoding="utf-8-sig")
+        self.assertEqual(read(stock, self.game)[0], stock)
+        hint.write_text(str(self.root))
+        with self.assertRaisesRegex(ValueError, "same original game"):
+            read(stock, self.game, private=True)
+        settings.write_text(f"[meta]\ngame_dir = '{self.title}'\n" + cache)
+        self.assertEqual(read(stock, self.game, private=True)[0], stock)
+        for text in ("[meta]\ngame_dir = 'relative'", "[meta]\ngame_dir = 3",
+                     "meta = 42", "overrides = []", "[broken", f"[meta]\ngame_dir = '{self.root}'"):
+            with self.subTest(text=text):
+                settings.write_text(text)
+                with self.assertRaisesRegex(ValueError, "Runner setup|launcher settings"):
+                    read(stock, self.game, private=True)
+
     def test_lmb_profile_is_separate_pinned_and_repeatable(self):
         stock = self.root / "bin/larp.exe"
         stock.parent.mkdir()

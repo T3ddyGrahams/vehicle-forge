@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import QApplication, QPushButton, QToolButton
 import main
 import project
 import workspace_paths as paths
@@ -36,6 +36,28 @@ class RecoveryTests(unittest.TestCase):
         d = recovery.Recovery(None,self.home,self.prefs)
         self.addCleanup(d.deleteLater)
         return d
+
+    def test_folder_list_is_optional_and_cleanup_stays_visible(self):
+        d = self.dialog()
+        d.setAttribute(Qt.WA_DontShowOnScreen)
+        d.show()
+        self.assertFalse(d.tree.isVisibleTo(d))
+        self.assertFalse(d.clean.isChecked())
+        self.assertFalse(d.bindings.isChecked())
+        self.assertFalse(d.apply.isDefault())
+        d.clean.setChecked(True)
+        self.assertTrue(d.review.isVisibleTo(d))
+        self.assertIn("No temporary files", d.review.toPlainText())
+        d.findChild(QToolButton,"disclosure").click()
+        self.assertTrue(d.tree.isVisibleTo(d))
+        self.assertTrue(d.review.isVisibleTo(d))
+        d.tree.setCurrentItem(d.tree.topLevelItem(0))
+        button=next(b for b in d.findChildren(QPushButton) if b.text()=="Open selected folder")
+        with patch.object(recovery,"open_path") as reveal:
+            button.click()
+            reveal.assert_called_once_with(self.home)
+        d.reject()
+        self.assertTrue(self.prefs.contains("setupCompleted"))
 
     def test_return_to_appdata_rebases_project_and_keeps_package_store(self):
         storage.activate(self.home,self.dest,action="move")

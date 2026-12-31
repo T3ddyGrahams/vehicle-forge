@@ -2,7 +2,7 @@
 
 The screenshots come from the synthetic example running in the editor. They depict the source viewport and local diagnostics. No gameplay capture is included.
 
-![Vehicle library and sidebar drop area](screens/library.png)
+![Vehicle library and sidebar drop area](screens/alpha-library.png)
 
 ## Vehicle library
 
@@ -33,11 +33,12 @@ For a fresh configuration, choose **Settings → Diagnostics → Reset Studio co
 
 Go to **Settings → Workspace**. Type a full local folder path or use **Browse…**. Close the game and finish other Studio jobs before switching. Click **Save** to see the actions available for that folder. **Cancel** leaves the current settings and files unchanged.
 
-- **Use without copying** initializes an empty or missing folder, including nested directories. Prepare resources before building there.
-- **Copy existing data** copies and verifies the managed files and installed packages before switching. Studio checks free space before copying. Originals remain intact. If interrupted, the previous selection remains active. Leave the incomplete folder untouched and retry in another empty folder.
-- **Open existing workspace** selects a previously used folder or a manually moved workspace root containing **Projects** and **Builds**. Keep the hidden installation directories inside Builds. Studio reuses files in place and backs up changed path metadata beside the originals. Do not select the Projects subfolder. Two copies of the same workspace with the same installation ID cannot both be active profiles. For a separate copy use **Copy existing data** with an empty folder.
+- **Move existing workspace…** stages the managed files in an empty folder, verifies them and switches the saved location. Review the old location separately. **Keep originals** is the default. Only **Remove verified copies** authorizes deletion.
+- **Copy and keep originals** makes the same verified copy and skips cleanup. Both operations check free space. If interrupted before activation, the previous selection remains active. Leave any incomplete folder untouched and try another empty location.
+- **Use an empty workspace** initializes a new library without copying. Prepare resources before building there.
+- **Open existing workspace** selects a previously used folder or a manually moved workspace root containing **Projects** and **Builds**. Keep the hidden installation directories inside Builds. Studio reuses files in place and backs up changed path metadata beside the originals. Do not select the Projects subfolder. Two copies of the same workspace with the same installation ID cannot both be active profiles. For a separate copy use **Copy and keep originals** with an empty folder.
 - Studio stores the selection in `%LOCALAPPDATA%\VehicleForge\workspace-v1.json`, outside the installation. Keep this file when updating or reinstalling. **Reset to Default** explicitly selects the AppData workspace with its original library and package settings. Switching does not merge or synchronize files.
-- Open projects retain their current paths. Reopen migrated projects from the library before editing. External GLB, glTF and game inputs stay where they were. Keep them accessible. Recent files can include external projects.
+- Studio updates recent paths and follows a copied open project to its verified destination. Saving a project that still belongs to another managed library prompts for a new location. External GLB, glTF and game inputs stay where they were. Keep them accessible. Recent files can include external projects.
 - If the drive disconnects, reconnect it or explicitly select another saved workspace. Studio never substitutes an empty default for missing storage. **Launch Game** restages changed package sets before launching. Switching does not compile vehicles.
 
 | Folder | Contents |
@@ -59,7 +60,17 @@ Recompiling unchanged inputs reuses a complete verified build. Changing the sour
 
 If interrupted while copying a private startup archive, repeat preparation for the same runner. Studio verifies the recorded file identity and copied bytes before resuming. Unrecognized or changed files are left in place.
 
-The installed Python runtime, its verification archive and the installed editor libraries stay in the per-user Studio installation. This lets you reopen Settings even with the workspace disconnected. Studio never imports Python packages directly from a workspace. Completed library downloads follow **Copy existing data**. Verified previous downloads can seed an empty cache. Old copies remain until you choose to remove them.
+The installed Python runtime, its verification archive and the installed editor libraries stay in the per-user Studio installation. This lets you reopen Settings even with the workspace disconnected. Studio never imports Python packages directly from a workspace. Completed wheel downloads follow the selected workspace on move or copy. Verified previous downloads can seed an empty cache. Old copies remain until you choose to remove them.
+
+### Review a previous location
+
+Use **Preferences → Workspace → Review storage… → Previous workspace…** after an earlier migration. Select the previous folder. Read the file list and reasons in **Show Details**. Cancel or choose **Keep originals** to leave it untouched. Close open projects and the game before retrying incomplete cleanup.
+
+Studio checks the selected workspace marker, active paths, source and destination identities and file content twice, including under the library lock. For project and resource metadata it also accepts the exact path updates made by Studio. It regenerates the installed vehicle catalogue and menu index from the destination packages. It removes only verified copies and then tries to remove empty managed directories from the bottom up. The old root remains. Reported bytes reflect logical file lengths. Allocation, compression and concurrent activity affect the change in free space.
+
+Keep originals, backups, external sources, changed files, links and unknown files. A disconnected drive, a changed selection or a busy game can prevent cleanup. Private game views, runner copies, saves, settings and shader caches remain available for recovery. Open Runner setup after moving a private player to confirm its new location. Startup sessions and authorization records cannot be transferred between paths.
+
+In the default application folder, `workspace-v1.json` locates the active storage and `library.lock` coordinates writes. `Studio` retains verified editor code and runtime recovery files. `cache/qtshadercache-*` is Qt's machine-local graphics cache and can reappear when the editor draws. Preferences, runner identities and local security bindings also stay on this PC. Generated projects, vehicle builds, compiler downloads, prepared references, resource profiles and working caches use the selected workspace. A previous location can also hold rollback data or files specifically listed in the review.
 
 Some folders appear only after first use. Legacy installs keep their existing layout until copied. Keep the workspace private. Generated files may contain game resources or local paths.
 
@@ -83,27 +94,56 @@ Drop a local file or folder on Studio or the library's **Drop vehicle here** tar
 
 Open examples/kiri86/kiri86.vehicle or select the example in the empty library. To author a new vehicle, start with Import vehicle. Use glTF 2.0 surfaces with valid position accessors. For external glTF keep the single buffer and supported textures beneath the model file's directory. Local relative URIs can use spaces encoded as %20 and dot segments that stay inside that directory. Move or re-export dependencies into the model directory if they are outside it or reachable only via a symlink or junction. Export uncompressed triangles when the source depends on unavailable extensions. Retain the source separately before repair.
 
-Drag in the viewport to orbit, scroll to zoom and use **Reset** to recover framing. Use the hierarchy to isolate body parts. Check forward direction using wheel labels and the measured axles. An automatic correction requires sufficient evidence. If labels disagree, assign corners and review the result. Inspect the dimensions in source units before interpreting physical size.
+Drag in the viewport to orbit, scroll to zoom and use **Frame vehicle** to recover framing. Use the hierarchy to isolate body parts. Check forward direction using wheel labels and the measured axles. An automatic correction requires sufficient evidence. If labels disagree, assign corners and review the result. Inspect the dimensions in source units before interpreting physical size.
 
 ![Kiri ’86 in the source preview](screens/editor.png)
 
+## Edit a vehicle
+
+The left rail switches editors. Open the **Scene** tree to filter, select or hide parts. The right inspector follows the active editor. At narrow widths the icons stay available and the title above the inspector identifies the current section. Use **Ctrl+Alt+H** for the hierarchy. Use **Ctrl+,** to change settings without closing the project. **F1** opens editor help.
+
+| Task | Where to start |
+| --- | --- |
+| Review the import and choose a fit | **Overview** and **Donor Vehicle**. Compare the original with the fitted shape and available donor data. Check any estimated dimensions before applying. |
+| Inspect meshes or detail levels | **Import & Geometry** and the LOD control on the status bar |
+| Change paint, finish, textures or decals | [Materials](MATERIAL_PREVIEW.md#edit-a-finish) |
+| Try a combination of lights | [Lighting](MATERIAL_PREVIEW.md#check-light-groups) |
+| Check tyres, brakes and axle alignment | **Wheels & Suspension** |
+| Adjust a seat or inspect headroom | **Interior & Seats** |
+| Preview a door, hood or tailgate | **Doors & Panels** |
+| Review panes and contact geometry | **Windows & Glass** and **Damage & Collision** |
+| Choose handling or a sound independently | **Physics & Handling** and [Engine Sound](ENGINE_SOUND.md) |
+| Prepare a playable package | **Build & Install**. Use **Ctrl+J** for the detailed log. |
+
+### Door and seat previews
+
+In **Doors & Panels → Motion**, move each available part separately or cycle the group. **Travel** changes the simulated limits and hinge direction. Use **Pivot** to inspect the mounting point. Only supported assignments and validated pivot edits go to the compiler. Opening limits and alternative hinges are Studio experiments. The donor still controls motion in the game.
+
+In **Interior & Seats**, pick a seat and switch between **Cabin**, **Eyes**, **Exterior** and the **Cutaway** option. **Position** adjusts seat anchors. A rear-seat trial stays in the preview until **Use position** confirms a supported fit. **Mannequin** adjusts the preview body and grip. **Check clearances** measures static distances on available geometry. The pose, body size and clearance guides are for inspection. Check the actual animation in the game.
+
 ## Viewport modes
 
-Use the selector below the viewport. Changes here affect the preview only.
+See [Material and lighting preview](MATERIAL_PREVIEW.md) for surface editing, scene controls, lamp simulation and compiled shader inspection.
+
+Use the shading control above the viewport. In a narrow window open **Viewport options**. Changes here affect the preview only.
 
 | Mode | What to inspect |
 | --- | --- |
-| Material Preview (default) | Base color, UVs, normal maps, metallic and roughness channels, alpha and emission. Toggle **Emission** to compare surfaces. |
+| Lit (default) | Base color, UVs, normal maps, metallic and roughness channels, alpha and emission. Toggle **Emission** to compare surfaces. |
 | Solid | Neutral gray geometry, silhouette and shading continuity. |
 | Wireframe | Triangle edges and mesh density. The anchor editor also offers X-ray. |
+
+**Selection Style** beside the shading controls applies to selected surfaces only. **Wireframe Overlay** (default) draws edges over the material. **Outline Only** traces visible silhouettes. **Solid Highlight** restores the classic tint. Studio remembers the choice across projects. Changing it leaves vehicle data and unsaved edits alone.
+
+Click a mesh in the viewport or choose meshes and materials in the hierarchy. Ctrl-click toggles individual entries. Shift-click selects a range in the hierarchy. Click empty space to clear the selection. Orbiting, panning, zooming and interrupted clicks preserve selection. Shift + right drag moves the sun. In Lighting, picking still targets the active surface or island. Assigned emission and transform guides have their own controls.
 
 The editor uses studio reflections and a soft contact shadow. It approximates native rendering and cannot predict every in-game shader or dynamic lamp response. Fitted LOD views are estimates. Check all three compiled tiers in the target environment.
 
 The fitted views keep the source node and visible primitive for selection. Medium and Distant reduce connected faces progressively in the fitted coordinate system. Wheels use their own hub as the origin. Disconnected trim and separate UV islands remain distinct. Native-only fallback components and special handling of dynamic lights, steering, moving panels and glass can change final counts. Source view remains available while troubleshooting a fit.
 
-PNG and JPEG maps use the source UV assignments. The preview limits each image to 4096 pixels per side or the GPU limit, whichever is smaller, and budgets 512 MiB for preview textures. Missing maps, unsupported KTX2 images or unusable UVs can leave only material factors visible. Open **Texture log** for details. Changes to watched external images reload locally. Reimport to replace embedded images or recover missing GTA V shared maps.
+PNG and JPEG maps use the source UV assignments. The preview limits each image to 4096 pixels per side or the GPU limit, whichever is smaller, and budgets 512 MiB for preview textures. Missing maps, unsupported KTX2 images or unusable UVs can leave only material factors visible. Open **Texture log** for details. Changes to watched external images reload locally. Use **Materials → Texture maps** to replace an embedded image without changing the source. Supply matching dictionaries and reimport to recover missing GTA V shared maps.
 
-Drag panel dividers to resize navigation, hierarchy, properties and output. **F11** toggles the side panels, **Ctrl+J** toggles output and **View > Restore layout** resets the panel layout.
+Drag panel dividers to resize navigation, hierarchy, properties and output. **F11** toggles the side panels, **Ctrl+J** toggles output and **View → Reset layout** resets the panel layout.
 
 ### Source input and texture budgets
 
@@ -113,7 +153,7 @@ An encoded texture can be up to 272 MiB. This allows near-uncompressed 8K RGBA t
 
 ## Inspect import diagnostics and geometry
 
-Use Import diagnostics to review severity and confidence. Repair only understood findings. Compatibility Mode prioritizes a compatible native hierarchy. It cannot supply missing source geometry or prove that a new skeleton works. Return to the original project to compare changes. Blocking findings prevent compilation. In **Geometry**, isolate selected meshes and check scale and orientation. Check all three native tiers in LODs, including visible transitions in an authorized session.
+Use Import diagnostics to review severity and confidence. Repair only understood findings. Compatibility Mode prioritizes a compatible native hierarchy. It cannot supply missing source geometry or prove that a new skeleton works. Return to the original project to compare changes. Blocking findings prevent compilation. In **Import & Geometry**, isolate selected meshes and check scale and orientation. Check all three native tiers in LODs, including visible transitions in an authorized session.
 
 ## Materials and components
 
@@ -123,9 +163,9 @@ For breakable glass on the Phoenix template, assign the glass material to separa
 
 If a window has no unique match, the build warns and keeps the visible geometry without a breakable window link for that pane. Rebuild older packages from source if preflight reports an invalid glass section or joint.
 
-Open Components to check inherited parts and dependencies. Keep a compatible primary skeleton and inspect wheel, brake and seat anchors relative to the body. Removing a visible part can remove a required association. Use Wheels & Suspension, Advanced / Skeleton and Seats & Occupants for inspection. Enable **Show Occupants** for driver and passenger guides scaled to the vehicle. They follow anchor movement and rotation through the body. A missing anchor is indicated separately. Enable **Compile native occupant anchors** to transfer edited front seat and steering targets into supported native donor skeletons. **Detect steering target** uses identifiable steering geometry; ambiguous wheels can be positioned manually. **Read native pose** uses the optional local observer and an exact matching installed build to show actual captured joints in orange, the observed steering center in green and edit targets in blue. Studio defaults to a recorded native driving pose and automatically loads matching local captures when opening Seats & Occupants. Stationary and latest samples are selectable. When either front occupant has no live capture, Studio can use a locally prepared native reference animation for the selected layout, including the driver steering reference and finger joints. Its orange skeleton follows the editable seat anchor and actual compiler fit while keeping the authentic animation heading. Reference body proportions use the native default outfit scale when the generated cache includes it; refresh older caches with the local preparation helper. Native seat/steering mover adjustments and animation/IK can still change runtime placement. Select **Offline fixed-grip animation** to scrub the locally prepared native steering sequence using the phase slider; its samples are animation references. The angle-to-phase calculation was validated against sampled runtime graph inputs; the complete input selection, blending and IK are still unverified. The optional **Steering plane normal** sets a source-space plane direction; leave it empty for automatic orientation. Unsupported or unprepared layouts retain an estimated guide and are identified in the status. See [offline passenger preparation](../research/OCCUPANT_POSITIONING.md#offline-passenger-reference-animations). Moving or rotating a seat moves its single orange skeleton; edited native poses are previews until recompiled and measured again. If no capture is available, seat anchors remain editable; simplified skeletons can be explicitly selected through **Estimated editing guides**. The observer can retain separate driver and passenger samples and display measured finger joints when available. Front passenger XYZ translation has been measured on two donor layouts. A uniquely recognized, separately modeled steering wheel can bind to the native steering joint when native occupant anchors are enabled. Seat yaw is preview-only: experimental leaf and mover rotations did not change animated passenger heading. Native steering joint rotation was observed in gameplay, and steering bindings were structurally verified across all three LODs. Exact animated hand contact and broader visual validation remain open. See [occupant positioning research](../research/OCCUPANT_POSITIONING.md).
+Check inherited parts and dependencies in **Import & Geometry**. Keep a compatible primary skeleton and inspect wheel, brake and seat anchors relative to the body. Removing a visible part can remove a required association. Use **Wheels & Suspension**, the skeleton tools and **Interior & Seats** for inspection. Enable **Show Occupants** for driver and passenger guides scaled to the vehicle. They follow anchor movement and rotation through the body. A missing anchor is indicated separately. Enable **Compile native occupant anchors** to transfer edited front seat and steering targets into supported native donor skeletons. **Detect steering target** uses identifiable steering geometry; ambiguous wheels can be positioned manually. **Read native pose** uses the optional local observer and an exact matching installed build to show actual captured joints in orange, the observed steering center in green and edit targets in blue. Studio defaults to a recorded native driving pose and automatically loads matching local captures when opening Interior & Seats. Stationary and latest samples are selectable. When either front occupant has no live capture, Studio can use a locally prepared native reference animation for the selected layout, including the driver steering reference and finger joints. Its orange skeleton follows the editable seat anchor and actual compiler fit while keeping the authentic animation heading. Reference body proportions use the native default outfit scale when the generated cache includes it; refresh older caches with the local preparation helper. Native seat/steering mover adjustments and animation/IK can still change runtime placement. Select **Offline fixed-grip animation** to scrub the locally prepared native steering sequence using the phase slider; its samples are animation references. The angle-to-phase calculation was validated against sampled runtime graph inputs; the complete input selection, blending and IK are still unverified. The optional **Steering plane normal** sets a source-space plane direction; leave it empty for automatic orientation. Unsupported or unprepared layouts retain an estimated guide and are identified in the status. See [offline passenger preparation](../research/OCCUPANT_POSITIONING.md#offline-passenger-reference-animations). Moving or rotating a seat moves its single orange skeleton; edited native poses are previews until recompiled and measured again. If no capture is available, seat anchors remain editable; simplified skeletons can be explicitly selected through **Estimated editing guides**. The observer can retain separate driver and passenger samples and display measured finger joints when available. Front passenger XYZ translation has been measured on two donor layouts. A uniquely recognized, separately modeled steering wheel can bind to the native steering joint when native occupant anchors are enabled. Seat yaw is preview-only: experimental leaf and mover rotations did not change animated passenger heading. Native steering joint rotation was observed in gameplay, and steering bindings were structurally verified across all three LODs. Exact animated hand contact and broader visual validation remain open. See [occupant positioning research](../research/OCCUPANT_POSITIONING.md).
 
-In **Lighting**, use **Emissive surfaces** for visible materials and **Light emitters** for native anchors. Select a marker or list entry, drag an axis or plane, or edit XYZ. Headlamps also support yaw and pitch. Mirror edits only when both sides should change. Use undo, redo or reset to automatic before saving and recompiling. See [native results and limits](LIGHTING.md#native-results-and-limits) for shared beam origins and unverified controls.
+In **Lighting**, use **Surface** for visible materials and **Position** for native anchors. **Projection** changes the road preview. Select a marker or list entry, drag an axis or plane, or edit XYZ. Headlamps also support yaw and pitch. Mirror edits only when both sides should change. Use undo, redo or reset to automatic before saving and recompiling. See [native results and limits](LIGHTING.md#native-results-and-limits) for shared beam origins and unverified controls.
 
 ## Identity and handling
 
@@ -151,7 +191,7 @@ A new build may offer **Set up vehicle compiler**. See [requirements](BUILD.md).
 
 ### Runner selection
 
-Use **Runner setup** → **Select runner folder…** to point to a supported original installation. Studio checks the selected folder and prepares original VISE automatically for [eligible builds](RUNNER_PROFILES.md). Use **Change runner folder** to switch. A missing or incompatible runner leaves editing available. Review inline permission for the original game directory, then finish preparation. Never overwrite unrelated plugins or transfer approvals.
+Use **Runner setup** → **Select runner folder…** to point to a supported original installation. Studio checks the selected folder. It compares available official metadata and asks for local trust when origin cannot be verified. Missing verification is distinct from a known integrity mismatch. Existing users need no installation archive. **More options** shows the direct method when supported and the separate working folder when available. See [runner compatibility](RUNNER_PROFILES.md). Use **Change runner folder** to switch. A missing or incompatible runner leaves editing available. Review inline permission for the original game directory, then finish preparation. Never overwrite unrelated plugins or transfer approvals.
 
 Use **Compile & Install** and confirm the target. After the package has been staged, use **Launch Game** or a [saved Play shortcut](PERSISTENT_PLAY.md). Check installed vehicles after reconnecting a drive. A removed package should disappear on the next prepared session.
 ## Save diagnostics and choose what to share

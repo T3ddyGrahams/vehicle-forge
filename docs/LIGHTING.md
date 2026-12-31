@@ -1,5 +1,9 @@
 # Experimental lighting work for [#14](https://github.com/zexrox/vehicle-forge/issues/14)
 
+See [Material and lighting preview](MATERIAL_PREVIEW.md#check-light-groups) to try lamp groups and beam settings before building.
+
+See [native lighting support by property](NATIVE_LIGHTING.md) for what reaches the compiled vehicle and how to inspect a build.
+
 ## Updating an existing installation
 
 1. Update Vehicle Forge and restart Studio. This editor and compiler update does not require replacing an already compatible Vise Forge lighting pair.
@@ -8,21 +12,23 @@
 
 ## Native results and limits
 
-Studio and the compiler resolve the same 14 lamp joints independently of surface recognition. Both Audi RS6 comparison builds contained the expected headlamp poses and directions in all three LODs. On Vodka 0.7.2 ABI-1 the owner manually adjusted the RS6 low beams in Studio, recompiled and confirmed the projected light moved in gameplay.
+Studio and the compiler resolve the same donor-supported lamp joints independently of surface recognition. Both Audi RS6 comparison builds contained the expected headlamp poses and directions in all three LODs. On Vodka 0.7.2 ABI-1 the owner manually adjusted the RS6 low beams in Studio, recompiled and confirmed the projected light moved in gameplay.
 
 **Low and high beams share the same effective in-game position.** Separate Studio settings and serialized joint transforms do not establish independent native projection origins. Dynamic brake brightness on imported surfaces remains unresolved even when projected light responds. Separate DRL, fog and third brake emitters and individual native light output disabling are unverified. These limits apply to both import workflows.
 
 ## Studio controls
 
-Vehicle → Lighting opens the Lighting page. Select surfaces in the
+Open **Lighting** in the sidebar. **Surface**, **Position** and **Projection** share the same viewport. **Live preview** can combine light groups while you edit. **All on** holds available lamps on, **All off** clears them and **Reset** also clears temporary simulation assignments. These switches do not alter project assignments. Use **Cycle lights** to watch the sequence. On shorter windows the three actions stay above the scrolling inspector.
+
+In **Surface**, select surfaces in the
 viewport or tree, expand a primitive for individual connected islands, and
 Ctrl-select for batch edits. Filter by function or search by material.
-Choose role, tint, intensity and mask, then **Apply to selection** and save.
+Choose role, tint, intensity and mask, then **Apply** and save.
 **Exclude** prevents automatic assignment without erasing original emission.
 **Restore auto** removes the manual edit. Assignments are source-bound;
 review them when replacing geometry. Preview colors are selection aids.
 
-Choose **Light emitters** at the top of Lighting to edit the current
+Choose **Position** to edit the current
 vehicle directly in the main viewport. Pick a marker or a joint in the
 list. Drag the colored axes or plane handles, or enter XYZ in oriented
 source units. Ctrl snaps and Shift fine-tunes. On headlamps the green
@@ -33,12 +39,15 @@ on both halves of a mirrored edit. Click coincident markers repeatedly to cycle
 through them. A linked high beam follows the low beam until you edit its
 position or aim separately. Reset restores the link.
 
-The current reference provides 14 joints, including left and right low,
-high, tail, stop and reverse lamps plus four indicators. Selection does
+The main layout includes up to 14 joints, covering left and right low,
+high, tail, stop and reverse lamps plus four indicators. Additional XYZ
+edits are available for verified plate, interior, daytime and centre lamp
+joints when the selected donor provides them. These stay at their native
+placements until edited. Selection does
 not require a matching emissive surface. Existing projects resolve saved
 positions first, then unique oriented source joints, detected geometry
 and fitted reference pivots. Offline estimates are provisional until the
-reference is configured. **Enable position and aim overrides** suspends
+reference is configured. **Use edits** suspends
 or restores edits for one joint without deleting them. It does not
 switch off native lights. Independent power control and separate center
 stop, fog and daytime projectors are unverified. Only headlamps support
@@ -65,14 +74,14 @@ If one low beam is identified and there is no separate high beam candidate,
 the corresponding high beam follows its anchor and manual aim where supported.
 Unmatched assignments generate a compiler warning. Other angles remain guides.
 Color, distance, intensity and cone limits have no verified native projector
-mapping. The surface intensity in the main panel controls a different material.
+mapping. The **Surface** intensity changes the lamp material. **Projection** adjusts the simulated light falling on the road and stays in the preview.
 
 The automatic fit weights triangle centers by their projected area along
 the vehicle length after hierarchy and orientation transforms. Face normals
 are aligned toward the relevant end before averaging for the preview.
 Edge-on or degenerate groups retain the bounds fallback. Both edited
-and automatic islands use the oriented vehicle midline. Dedicated fog,
-daytime and center stop joints are not assumed when the donor lacks them.
+and automatic islands use the oriented vehicle midline. Dedicated fog, daytime and center stop joints are not assumed when the
+donor lacks them. The simulator can still show a static surface assignment.
 
 The joint translation is computed relative to the donor parent. Local,
 inverse bind and available world transforms move together, including the

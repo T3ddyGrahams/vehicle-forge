@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import zipfile
 
-from . import player
+from . import player, runner_adapters as adapters
 from .local_pairing import RUNNER_PROFILES
 from .runner_dependencies import MANIFEST, requirements
 from .compatibility import HOSTS, PROFILES
@@ -23,11 +23,16 @@ INVENTORIES = {
 def identify(exe, fingerprint):
     name, abi = HOSTS.get(fingerprint, (None, None))
     if abi != 0:
-        return None
+        return adapters.match(exe, fingerprint) if abi is None else None
     target = PROFILES[name].profile_id if name in PROFILES else None
     if target in INVENTORIES:
         binary = RUNNER_PROFILES[target][1] + ".exe"
         if exe.name.lower() == binary or (target == "lmb-0.8.1" and exe.name.lower() == "larp-znver5.exe"):
+            return target
+        # A renamed stock program is eligible only with its original SHA-256
+        # AND the complete authenticated inventory at this location.
+        from . import stock_player
+        if stock_player.eligible(target, fingerprint) and not stock_player.installation_issue(exe, target):
             return target
     return None
 
@@ -105,7 +110,14 @@ def unpack(target, pack, folder, cancelled):
 
 
 def installation(stock):
-    return stock.parent.parent if stock.parent.name.lower() == "bin" and stock.name.lower().startswith("larp") else stock.parent
+    if stock.parent.name.lower() == "bin":
+        if stock.name.lower().startswith("larp"):
+            return stock.parent.parent
+        if stock.is_file() and stock.suffix.casefold() == ".exe":
+            from .stock_player import PINS
+            if any(family.startswith("lmb-") and player.exact(stock, pins[0]) for family, pins in PINS.items()):
+                return stock.parent.parent
+    return stock.parent
 
 
 def check_location(stock):
@@ -158,7 +170,7 @@ def check_binding(root, data):
     """Fail closed if an update changed either side of the stored binding."""
     stock = Path(data["originalRunner"])
     target = check_source(stock, data["managedSourceSha256"])
-    exe = folder_for(root.parent.name) / (RUNNER_PROFILES[target][1] + ".exe")
+    exe = folder_for(root.parent.name) / stock.name
     if "layeredVfs" in data and (data["layeredVfs"] is not True or data.get("originalVfs") is not True):
         raise ValueError("Invalid original player mode. Choose a separate profile.")
     if data.get("originalVfs"):
@@ -176,6 +188,13 @@ def check_binding(root, data):
           not player.exact(exe.parent / MANIFEST, INVENTORIES[target])):
         raise ValueError("The private player changed. Restore its verified files or select a clean installation.")
     return target
+
+
+def _record_local_trust(binding, target):
+    """Describe the exact user decision. Never use this label as an authorization."""
+    binding.pop("localTrust", None)
+    if (adapters.release(target) or {}).get("source") == adapters.UNVERIFIED:
+        binding["localTrust"] = binding["managedSourceSha256"]
 
 
 def prepare(key, stock, fingerprint, *, consent, progress, cancelled, source_build=None,
@@ -197,6 +216,8 @@ def prepare(key, stock, fingerprint, *, consent, progress, cancelled, source_bui
     record = root / "runner.json"
     player.regular(record)
     before = load(record)
+    if before.get("nativeMod"):
+        raise ValueError("Keep the native mod integration. Prepare a separate managed profile.")
     required = runners.required_layered(key, before)
     if "runtimePin" in before and before["runtimePin"] != player.LAYERED_PIN:
         raise ValueError("This profile is for a different Vise Forge version. Open the original runner again.")
@@ -212,6 +233,12 @@ def prepare(key, stock, fingerprint, *, consent, progress, cancelled, source_bui
     folder = folder_for(key)
     config = root / "multi-host.json"
     previous = Path(before["executable"])
+    if (original_vfs and layered and bound and previous != stock
+            and before.get("managedSourceSha256") != fingerprint and not (source_build or component)):
+        from .runner_update import apply
+        return apply(key, stock, fingerprint, consent=consent, progress=progress, cancelled=cancelled)
+    if (adapters.dynamic(target) or adapters.is_darner(target)) and not layered:
+        raise ValueError("Choose Vise Forge for this original installation.")
     moved = (before.get("managedSourceSha256") == fingerprint and
              Path(before["originalRunner"]) == stock and
              (previous.parent != folder or not previous.exists()))
@@ -220,7 +247,7 @@ def prepare(key, stock, fingerprint, *, consent, progress, cancelled, source_bui
     old_config = player.digest(config) if config.is_file() else None
     player.regular(folder.parent)
     folder.parent.mkdir(parents=True, exist_ok=True)
-    host = folder / (RUNNER_PROFILES[target][1] + ".exe")
+    host = folder / stock.name
     if original_vfs:
         from . import stock_player
         if component or source_build or not stock_player.eligible(target, fingerprint):
@@ -293,6 +320,7 @@ def prepare(key, stock, fingerprint, *, consent, progress, cancelled, source_bui
         idle({"process": host.name})
         _cancel(cancelled)
         stock_player.authorize(host, target, consent=consent, **selection)
+        _record_local_trust(updated, target)
     else:
         player.activate(host, sha, consent=True, progress=progress, cancelled=cancelled, source=stock.parent, built=built)
     with library.locked():
@@ -309,7 +337,8 @@ def prepare(key, stock, fingerprint, *, consent, progress, cancelled, source_bui
             player.inspect_host(host, sha, built=built)
             authorized = player.approval(host, sha)
         components = stock_player.FORGE_0910 if layered else player.UPSTREAM_097
-        if not authorized or not all(player.exact(folder / name, digest) for name, digest in components.items()):
+        runtime = adapters.component_root(folder, target)
+        if not authorized or not all(player.exact(runtime / name, digest) for name, digest in components.items()):
             raise ValueError("Private player verification failed. Check the original installation and retry.")
         # A session binds absolute archive and provider paths. Never launch
         # through a previous workspace after acknowledging a new player.

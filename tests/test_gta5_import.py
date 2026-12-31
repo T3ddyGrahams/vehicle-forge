@@ -17,6 +17,37 @@ from glb_geometry import read_geometry_source
 
 
 class ModImportTests(unittest.TestCase):
+    def test_single_dlc_skips_tuning_fragments_but_manual_keeps_them(self):
+        for version,edition in ((162,"Legacy"),(171,"Enhanced")):
+            header=struct.pack("<4sI",b"RSC7",version)
+            prefix="addon.zip/car/dlc.rpf/x64/"
+            vehicle=prefix+"vehicles.rpf/coupe.yft"
+            kit=prefix+"vehiclemods/coupe_mods.rpf/"
+            files={vehicle:header+b"body",vehicle[:-4]+"_hi.yft":header+b"high",
+                   kit+"coupe_wing_1.yft":header+b"wing",kit+"other_hi.yft":header+b"hood"}
+            self.assertEqual(list(models(files)),[(vehicle,edition)])
+            self.assertEqual(len(list(models(files,manual=True))),3)
+            other=prefix+"vehicles.rpf/coupe_2.yft"
+            files[other]=header+b"second"
+            self.assertEqual(set(models(files)),{(vehicle,edition),(other,edition)})
+            self.assertFalse(list(models({k:v for k,v in files.items() if k.startswith(kit)})))
+
+    def test_stream_kits_are_scoped_and_vehicle_declarations_win(self):
+        header=struct.pack("<4sI",b"RSC7",171)
+        files={f"{pack}/stream/{name}.yft":header+(pack+name).encode()
+               for pack,name in (("one","car"),("one","extra"),("one","trim"),
+                                 ("one","road"),("two","extra"))}
+        files["one/data/carcols.meta"]=b"""<C><Kits><Item>
+          <visibleMods><Item><modelName> EXTRA </modelName></Item>
+          <Item><modelName>road</modelName></Item></visibleMods>
+          <linkMods><Item><modelName>trim</modelName></Item></linkMods>
+          </Item></Kits></C>"""
+        files["one/data/vehicles.meta"]=b"<C><InitDatas><Item><modelName>Road</modelName></Item></InitDatas></C>"
+        files["two/data/carcols.meta"]=b"malformed"
+        self.assertEqual({k for k,_ in models(files)},
+                         {"one/stream/car.yft","one/stream/road.yft","two/stream/extra.yft"})
+        self.assertEqual(len(list(models(files,manual=True))),5)
+
     @unittest.skipUnless(os.name == "nt", "Windows system tar")
     def test_rar_in_unicode_workspace(self):
         # Two uncompressed RAR4 members distinguish a literal label from a glob.
@@ -163,6 +194,91 @@ class ModImportTests(unittest.TestCase):
         self.assertEqual(read(), [])
         self.assertTrue(report["conflictingVariations"])
 
+    def test_scoped_indicator_hint_reaches_glb_without_repainting_surfaces(self):
+        from gta5_convert import convert
+        def read_vehicle(parts, folder, **kwargs):
+            (folder/"textures.json").write_text("{}")
+            return self.surface_model(b"vehicle_lightsemissive", b"""
+                <Item name="matDiffuseColor" x="0.1" y="0.2" z="0.3" w="1"/>
+                <Item name="emissiveMultiplier" x="5" y="0" z="0" w="0"/>""")
+        for version in (162, 171):
+            root = f"{version}/dlc.rpf/"
+            key = root+"x64/vehicles.rpf/item.yft"
+            files = {key:struct.pack("<4sI",b"RSC7",version),
+                     root+"data/carvariations.meta":self.palette(65).replace(b"</colors>",
+                         b'</colors><lightSettings value="0"/>'),
+                     root+"data/carcols.meta":b"""<C><Lights>
+                         <Item><id value="23"/><indicator><color value="0xFFFF0000"/></indicator></Item>
+                         <Item><id value="0"/><indicator><color value="0xffF2730C"/>
+                         <intensity value="0.375"/></indicator></Item></Lights></C>""",
+                     "other/dlc.rpf/carcols.meta":b"invalid"}
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp, \
+                    patch("gta5_reader.read_vehicle", side_effect=read_vehicle), \
+                    patch("gta5_convert.shared_files", return_value=[]):
+                dest = Path(tmp)/"source.glb"
+                info = convert(files, key, dest)
+                doc, _ = read_geometry_source(dest)
+                expected = {"color":[242,115,12], "intensity":.375}
+                self.assertEqual(info["sourceIndicator"], expected)
+                self.assertEqual(doc["extras"]["sourceIndicator"], expected)
+                self.assertEqual(info["colorVariations"][0]["indices"][0], 65)
+                del files[root+"data/carcols.meta"]
+                control = Path(tmp)/"unresolved.glb"
+                self.assertNotIn("sourceIndicator", convert(files, key, control))
+                unchanged, _ = read_geometry_source(control)
+                self.assertNotIn("sourceIndicator", unchanged["extras"])
+                self.assertEqual(doc["materials"], unchanged["materials"])
+                self.assertEqual(doc["meshes"], unchanged["meshes"])
+
+    def test_general_indicator_needs_unique_model_setting_and_light(self):
+        from gta5_convert import _indicator_hints, package_scope
+        scope = package_scope("pack/stream/item.yft")
+        model = b'<Item><modelName> ITEM </modelName><lightSettings value="92"/></Item>'
+        other = b'<Item><modelName>another</modelName><lightSettings value="0"/></Item>'
+        color = b'<color value="0xFFfa1000"/>'
+        lamp = b'<indicator>'+color+b'<intensity value="4.375"/></indicator>'
+        target = b'<Item><id value="92"/>'+lamp+b'</Item>'
+        def hints(entries=model, rows=target, extra=None):
+            files = {"pack/data/carvariations.meta":b"<C><variationData>"+other+entries+b"</variationData></C>",
+                     "pack/data/carcols.meta":b"<C><Lights>"+rows+b"</Lights></C>",
+                     "pack/stream/other/dlc.rpf/carcols.meta":b"<C><Lights>"+target+b"</Lights></C>"}
+            files.update(extra or {})
+            return _indicator_hints(files, scope).get("item")
+        self.assertEqual(hints(), ((250,16,0), 4.375))
+        for entries in (b"", model*2, model+model.replace(b"92",b"93"),
+                        model.replace(b"92",b"0"), model.replace(b"92",b""),
+                        model.replace(b"92",b"-92"), model.replace(b"92",b"9.2")):
+            with self.subTest(entries=entries):
+                self.assertIsNone(hints(entries=entries))
+        for rows in (b"", target*2, target.replace(b"92", b"3"), target.replace(color, color*2),
+                     target.replace(lamp, lamp*2), target.replace(b"indicator", b"tailLight"),
+                     target.replace(b"fa1000",b"xyz"),target.replace(b"0xFF", b"0x")):
+            with self.subTest(rows=rows):
+                self.assertIsNone(hints(rows=rows))
+        self.assertIsNone(hints(extra={"pack/carcols.meta":b"malformed"}))
+        self.assertIsNone(hints(extra={"pack/carcols.meta":b"<C><Lights>"+target+b"</Lights></C>"}))
+        for invalid in (b"-1",b"bad",b"NaN",b"1e500",b""):
+            self.assertEqual(hints(rows=target.replace(b"4.375",invalid)), ((250,16,0),None))
+        self.assertEqual(hints(rows=target.replace(color,color+b'<intensity value="3"/>')), ((250,16,0),None))
+        self.assertEqual(hints(rows=target.replace(b"4.375",b"0")), ((250,16,0),0.))
+
+    def test_indicator_differences_keep_real_choices_but_not_unrelated_kits(self):
+        for versions in ((162,162),(162,171)):
+            files = {}
+            for i,version in enumerate(versions):
+                prefix = f"{i}/dlc.rpf/"
+                files[prefix+"item.yft"] = struct.pack("<4sI",b"RSC7",version)
+                files[prefix+"vehicles.meta"] = b"<C/>"
+                files[prefix+"carvariations.meta"] = (b"<C><variationData><Item><modelName>item</modelName>"
+                                                     b'<lightSettings value="4"/></Item></variationData></C>')
+                files[prefix+"carcols.meta"] = (b"<C><Kits>"+str(i).encode()+b"</Kits><Lights>"
+                    b'<Item><id value="4"/><indicator><color value="0xFFFF7711"/></indicator></Item></Lights></C>')
+            with self.subTest(versions=versions):
+                self.assertEqual(len(list(models(files))),1)
+                other = "1/dlc.rpf/carcols.meta"
+                files[other] = files[other].replace(b"FF7711", b"FF1122")
+                self.assertEqual(len(list(models(files))),2)
+
     def test_dependency_evidence_uses_only_declared_same_edition_inputs(self):
         from unittest.mock import patch
         from gta5_convert import convert
@@ -176,7 +292,7 @@ class ModImportTests(unittest.TestCase):
                      "owner/stream/up.ytd":struct.pack("<4sI",b"RSC7",18-ytd),
                      "sibling/stream/up.ytd":struct.pack("<4sI",b"RSC7",ytd)+b"outside"}
             with tempfile.TemporaryDirectory() as temp, patch("gta5_reader.read_vehicle"), \
-                    patch("gta5_convert.write_glb",side_effect=lambda *args: {}), \
+                    patch("gta5_convert.write_glb",side_effect=lambda *args, source: {}), \
                     patch("gta5_convert.shared_files",return_value=[]) as shared:
                 def report():
                     return convert(files,key,Path(temp)/"item.glb")["sourceDependencies"]
@@ -260,6 +376,31 @@ class ModImportTests(unittest.TestCase):
         <IndexBuffer><Data>0 1 2</Data></IndexBuffer>
         </Item></Geometries></Item></DrawableModelsHigh></Drawable></Fragment>""" % (kind,parameters))
 
+    def test_vehicle_tint_round_trips_as_metadata_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/"textures.json").write_text("{}")
+            control = None
+            for i, (field, expected) in enumerate((
+                (b"", None),
+                (b'<diffuseTint value="0x001122ab"/>', "0x001122ab"),
+                (b"<diffuseTint> 0X00FFFFFF </diffuseTint>", "0X00FFFFFF"),
+                (b'<diffuseTint value="bad"/>', None),
+                (b'<diffuseTint value="0x00112233"/>' * 2, None),
+            )):
+                with self.subTest(field=field):
+                    dest = folder/f"item-{i}.glb"
+                    row = xml(b"<Item><gameName>Test</gameName>"+field+b"</Item>")
+                    model = self.surface_model(b"vehicle_vehglass", b"")
+                    extras = write_glb(model, folder, dest, "item", row=row)
+                    doc, _ = read_geometry_source(dest)
+                    self.assertEqual(doc["extras"]["vehicle"], extras["vehicle"])
+                    self.assertEqual(extras["vehicle"]["gameName"], "Test")
+                    self.assertEqual(extras["vehicle"].get("diffuseTint"), expected)
+                    if control is None:
+                        control = doc["materials"]
+                    self.assertEqual(doc["materials"], control)
+
     def test_serialized_glb(self):
         root = self.surface_model(b"vehicle_paint1",
             b'<Item name="matDiffuseColor" type="Vector" x="2" y="1" z="1" w="0"/>')
@@ -276,6 +417,29 @@ class ModImportTests(unittest.TestCase):
             self.assertEqual(doc["accessors"][0]["min"],[0,0,-1])
             self.assertEqual(doc["nodes"][0]["name"],"body")
             self.assertEqual(doc["meshes"][0]["primitives"][0]["material"],0)
+
+    def test_paint_control_alias_uses_dictionary_identity_not_colour_or_filename(self):
+        from native_materials import parameter_hash,solid_png
+        for data in ([255,255,255,255],[0,255,255,255],[0,0,0,255]):
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder/"mask.png").write_bytes(solid_png(data))
+                (folder/"art.png").write_bytes(solid_png([22,35,38,77]))
+                (folder/"textures.json").write_text('{"mask":"mask.png","art_specmap_label":"art.png"}')
+                for diffuse in ("hash_%08x"%parameter_hash("mask"), "art_specmap_label"):
+                    root=self.surface_model(b"vehicle_paint1",
+                        b'<Item name="matDiffuseColor" type="Vector" x="2" y="1" z="1" w="0"/>'
+                        b'<Item name="DiffuseTex" type="Texture"><Name>'+diffuse.encode()+b'</Name></Item>'
+                        b'<Item name="SpecularTex" type="Texture"><Name>mask</Name></Item>')
+                    dest = folder/(diffuse+".glb")
+                    write_glb(root,folder,dest,"car",colors=[{"indices":[36,2,0,0]}])
+                    doc,_=read_geometry_source(dest)
+                    material=doc["materials"][0]
+                    self.assertEqual(material["extras"]["resolvedPaint"]["srgb"],"802800")
+                    self.assertIn("specularTexture",material["extras"])
+                    self.assertEqual("baseColorTexture" in material["pbrMetallicRoughness"],
+                                     diffuse=="art_specmap_label")
+                    self.assertEqual(doc["extras"]["missingTextures"],[])
 
     def test_black_diffuse_keeps_independent_specular_and_normal_inputs(self):
         from native_materials import solid_png
@@ -350,6 +514,44 @@ class ModImportTests(unittest.TestCase):
         resolve_surfaces(doc)
         self.assertNotIn("_gtaSurface",material)
 
+    def test_exact_missing_neutral_sampler_survives_reload_without_replacing_authored_values(self):
+        import copy
+        from gta5_surface import resolve_surfaces
+        source=dict(asset={"generator":"Vehicle Forge"},extras={"sourceModel":"example"},materials=[
+            dict(name="unrelated",extras=dict(sourceShader="vehicle_detail2",samplers={"diffusesampler":"Black.dds"},
+                 samplerBindings={"diffusesampler":{"status":"missing"}},
+                 vectors={"specularIntensityMult":{"x":"0.32"}}))])
+        def resolve(doc):
+            resolve_surfaces(doc)
+            return doc["materials"][0]
+        doc=copy.deepcopy(source)
+        m=resolve(doc)
+        self.assertEqual(m["pbrMetallicRoughness"]["baseColorFactor"],[0.,0.,0.,1.])
+        self.assertAlmostEqual(m["_gtaSurface"]["intensity"],.32)
+        binding=m["extras"]["samplerBindings"]["diffusesampler"]
+        self.assertEqual(binding["status"],"missing")
+        self.assertIn("approximation",binding)
+        before=copy.deepcopy(doc)
+        resolve(doc)
+        self.assertEqual(doc,before)
+        for key in ("ambiguous","bound","unused"):
+            doc=copy.deepcopy(source)
+            doc["materials"][0]["extras"]["samplerBindings"]["diffusesampler"]["status"]=key
+            self.assertNotIn("baseColorFactor",resolve(doc)["pbrMetallicRoughness"])
+        for shader,sampler in [("vehicle_paint1","black"),("vehicle_vehglass","black"),
+                               ("vehicle_mesh","tyre_black"),("vehicle_mesh","black_metal"),
+                               ("vehicle_lightsemissive","black"),("vehicle_detail2","hash_705337f2")]:
+            doc=copy.deepcopy(source)
+            doc["materials"][0]["extras"].update(sourceShader=shader,samplers={"diffusesampler":sampler})
+            self.assertNotIn("baseColorFactor",resolve(doc).get("pbrMetallicRoughness",{}))
+        for pbr in ({"baseColorTexture":{"index":0}},{"baseColorFactor":[1.,1.,1.,.4]}):
+            doc=copy.deepcopy(source)
+            doc["materials"][0]["pbrMetallicRoughness"]=copy.deepcopy(pbr)
+            self.assertEqual(resolve(doc)["pbrMetallicRoughness"],pbr)
+        doc=copy.deepcopy(source)
+        doc["asset"]["generator"]="independent glTF"
+        self.assertNotIn("pbrMetallicRoughness",resolve(doc))
+
     def test_source_light_color_strength_and_channel_survive_glb(self):
         root = xml(b"""<Fragment><Drawable>
         <ShaderGroup><Shaders><Item><Name>vehicle_lightsemissive</Name><Parameters>
@@ -378,6 +580,85 @@ class ModImportTests(unittest.TestCase):
             self.assertEqual(material["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"],3)
             from automotive import plan
             self.assertEqual(plan(doc)[0]["emission"],[1.5,0,0])
+
+    def test_selects_first_lod_with_real_triangles(self):
+        from copy import deepcopy
+        for empty in ("shell", "flat", "visible"):
+            with self.subTest(high=empty), tempfile.TemporaryDirectory() as tmp:
+                root = self.surface_model(b"vehicle_lightsemissive",b"")
+                draw = root.find("Drawable")
+                high = draw.find("DrawableModelsHigh")
+                low = deepcopy(high)
+                low.tag = "DrawableModelsVeryLow"
+                draw.append(low)
+                geom = high.find("Item/Geometries")
+                if empty == "shell":
+                    geom.clear()
+                elif empty == "flat":
+                    geom.find("Item/IndexBuffer/Data").text = "0 1 1"
+                else:
+                    values = geom.find("Item/VertexBuffer/Data")
+                    values.text = values.text.replace("1 0 0 0 0 1 1 0", "2 0 0 0 0 1 1 0")
+                folder = Path(tmp)
+                (folder/"textures.json").write_text("{}")
+                dest = folder/"model.glb"
+                write_glb(root,folder,dest,"source")
+                doc,_ = read_geometry_source(dest)
+                primitive, = doc["meshes"][0]["primitives"]
+                a = doc["accessors"][primitive["attributes"]["POSITION"]]
+                self.assertEqual(a["max"][0],2 if empty=="visible" else 1)
+
+    def test_missing_lamp_uv_does_not_change_other_surfaces(self):
+        from copy import deepcopy
+        from native_materials import solid_png
+        from automotive import plan
+        root = self.surface_model(b"vehicle_lightsemissive", b"""
+        <Item name="DiffuseSampler" type="Texture"><Name>mask</Name></Item>
+        <Item name="BumpSampler" type="Texture"><Name>relief</Name></Item>""")
+        geoms = root.find("Drawable/DrawableModelsHigh/Item/Geometries")
+        other = deepcopy(geoms[0])
+        other.find("VertexBuffer/Layout/TexCoord0").tag = "TexCoord1"
+        geoms.append(other)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/"textures.json").write_text('{"mask":"a.png","relief":"b.png"}')
+            for name,col in (("a",[255,250,242,255]),("b",[128,128,255,255])):
+                (folder/(name+".png")).write_bytes(solid_png(col))
+            dest=folder/"model.glb"
+            write_glb(root,folder,dest,"source")
+            doc,_ = read_geometry_source(dest)
+        a,b = doc["meshes"][0]["primitives"]
+        self.assertIn("TEXCOORD_1", b["attributes"])
+        self.assertNotIn("TEXCOORD_0", b["attributes"])
+        left,right = [doc["materials"][p["material"]] for p in (a,b)]
+        self.assertIn("emissiveTexture",left)
+        self.assertIn("normalTexture",left)
+        self.assertNotIn("emissiveTexture",right)
+        self.assertNotIn("normalTexture",right)
+        self.assertNotIn("baseColorTexture",right["pbrMetallicRoughness"])
+        self.assertFalse(any(plan(doc)[b["material"]]["emission"]))
+        self.assertEqual(right["extras"]["unmappedEmission"],left["emissiveFactor"])
+        for name,field in (("diffusesampler","emissiveTexture"),("bumpsampler","normalTexture")):
+            binding = right["extras"]["samplerBindings"][name]
+            self.assertEqual(binding["status"],"retained")
+            self.assertEqual(binding["textureIndex"],left[field]["index"])
+            self.assertEqual(left["extras"]["samplerBindings"][name]["status"],"bound")
+
+    def test_directional_lens_split_preserves_associated_vertices(self):
+        from gta5_convert import lamp_sections
+        a = np.array([[0,1,-1.7],[1,1,-1.8],[0,2,-1.9]])
+        b = a * [1,1,-2]
+        order = np.array([4,3,7,9,2,8])
+        indices = np.array([0,2,1,3,4,5])
+        for channel in (14,15):
+            parts = list(lamp_sections(channel,np.vstack((a,b)),order,indices))
+            self.assertEqual([p[3] for p in parts],["daytime",""])
+            for i,(used,xyz,faces,_) in enumerate(parts):
+                original = indices[i*3:i*3+3]
+                np.testing.assert_array_equal(used[faces], order[original])
+                np.testing.assert_array_equal(xyz[faces],np.vstack((a,b))[original])
+        shared, = lamp_sections(14,np.vstack((a,b)),order,np.array([0,2,1,1,2,3,3,4,5]))
+        self.assertEqual(len(shared[0]), 6)
 
     def test_channels_split_shared_light_shader(self):
         from gta5_convert import lamp_channels, lamp_role
@@ -449,3 +730,49 @@ class ModImportTests(unittest.TestCase):
         uv = np.array([[-.95,.05],[-.65,.05],[-.95,.35]])
         self.assertIsNotNone(neutral_emission(image,uv,ix))
         self.assertIsNone(neutral_emission(image,uv+[.5,0],ix))
+
+    def test_tinted_island_on_nearly_grey_atlas(self):
+        from PIL import Image
+        from material_pixels import neutral_emission
+        image = Image.new("RGBA", (128,128), (185,185,185,200))
+        uv = np.array([[5,5],[10,5],[10,10],[5,10]])/128
+        faces = [[0,1,2],[0,2,3]]
+        for tint in ((195,215,211,255), (216,207,194,71), (190,195,215,0)):
+            image.paste(tint, (4,4,12,12))
+            for remote in ((185,185,185,200), (255,0,0,255)):
+                image.putpixel((127,127), remote)
+                self.assertIsNone(neutral_emission(image, uv, faces))
+                self.assertIsNotNone(neutral_emission(image, uv+.5, faces))
+
+    def test_emissive_subtexel_filter_crosses_repeat_in_linear_light(self):
+        from PIL import Image
+        from material_pixels import neutral_emission
+        image = Image.new("RGBA", (8,8), (0,0,0,111))
+        image.putpixel((7,3), (128,0,0,251))
+        # The nearest texel is black. Four percent of the adjacent red in
+        # linear light is >20 sRGB levels, versus only five in byte space.
+        uv = np.array([[.46,3.5],[.47,3.5],[.46,3.51]])/8
+        for offset in (0, 1, -2):
+            self.assertIsNone(neutral_emission(image, uv+offset, [0,1,2]))
+        neutral = neutral_emission(image, uv+[.05/8,0], [0,1,2])
+        self.assertIsNotNone(neutral)
+        self.assertEqual(neutral.getchannel("A").tobytes(), image.getchannel("A").tobytes())
+
+    def test_emission_uses_interior_and_keeps_sparse_strip_compression_noise(self):
+        from PIL import Image
+        from material_pixels import neutral_emission
+        image = Image.new("RGB", (32,32), (174,178,180))
+        uv = np.array([[2,2],[26,2],[2,26]])/32
+        image.putpixel((10,10), (150,176,200))
+        self.assertIsNotNone(neutral_emission(image, uv, [0,1,2], strip=True))
+        self.assertIsNone(neutral_emission(image, uv, [0,1,2]))
+        image.putpixel((10,10), (0,125,255))
+        self.assertIsNone(neutral_emission(image, uv, [0,1,2], strip=True))
+
+    def test_emissive_coverage_keeps_texel_inside_oblique_edge(self):
+        from PIL import Image
+        from material_pixels import neutral_emission
+        image = Image.new("RGB", (12,12), (200,200,200))
+        image.putpixel((7,7), (0,180,255))
+        uv = np.array([[3.1,8.9],[8.2,8.5],[8.3,7.]])/12
+        self.assertIsNone(neutral_emission(image, uv, [0,1,2]))

@@ -16,7 +16,7 @@ from PySide6.QtGui import QColor, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QHBoxLayout,
     QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget)
 from project import workspace_paths, HOME, save, load, package_storage
-from activity import shareable
+from activity import failure_text, shareable, status_text
 from vehicle_runtime.studio_history import key_for
 
 def start_worker(command, **kwargs):
@@ -30,6 +30,69 @@ TITLES = {"restore":"Install saved vehicle","requirements":"Build readiness", "c
 COLORS = {"info":"#b9ccdf", "success":"#67dba2", "warning":"#ffc66b", "error":"#ff8585"}
 
 
+START = {
+    "restore":"Restoring vehicle…", "requirements":"Checking build requirements…",
+    "copy":"Preparing installation…", "validate":"Checking your model…",
+    "compile":"Compiling vehicle…", "install":"Compiling vehicle…", "remove":"Removing vehicle…",
+    "stage":"Checking game startup…", "launch":"Preparing game…",
+}
+STAGES = {
+    "Native build prerequisites":"Checking build requirements…",
+    "Project validation":"Checking your project…",
+    "Source geometry and material analysis":"Checking the model and materials…",
+    "Metadata generation":"Preparing vehicle settings…",
+    "Native Compatibility Preflight":"Checking game compatibility…",
+    "Package creation":"Creating vehicle package…",
+    "Package validation":"Checking vehicle package…",
+    "Verifying saved package":"Checking saved vehicle…",
+    "Installation":"Installing vehicle…",
+    "Preparing and checking game startup":"Preparing game startup…",
+    "Preparing startup resources":"Preparing game files…",
+    "Launching host":"Starting game…",
+}
+COMPLETE = {
+    "restore":"Vehicle restored.", "requirements":"Ready to compile.",
+    "copy":"Vehicle installed.", "validate":"Source checked. Compile to check the package.",
+    "compile":"Package created.", "install":"Vehicle installed.", "remove":"Vehicle removed.",
+    "stage":"Game startup checked.", "launch":"Runner started.",
+}
+
+
+def build_issue(issue):
+    """Keep the original worker line for recovery decisions and diagnostics."""
+    if issue.startswith("Library saved. Startup capacity exceeded."):
+        return "Library saved. Reduce the number of installed vehicles before retrying."
+    if issue.startswith("Library saved."):
+        return "Library saved. Close the game and retry startup."
+    if issue.startswith("Native build prerequisites:"):
+        return "Check your original game files and compiler setup."
+    problem = issue.removeprefix("Library unchanged. ")
+    if problem.startswith(("Native hash conflict:", "Duplicate model ID ")):
+        text = "Another vehicle uses this name. Rename it and recompile."
+    elif problem.startswith(("Incompatible ABI or title", "Runner does not support package version")):
+        text = "Choose a compatible runner in Runner setup."
+    elif problem.startswith(("Check selected runner and its components:", "Repair runner components:")):
+        text = "Open Runner setup and check the installation."
+    elif problem.startswith(("Invalid original model index.", "Prepare Game Data & Resources:")):
+        text = "Check your original game files in Settings."
+    elif problem.startswith("Use Build > Restore previous vehicle"):
+        text = "Restore the interrupted installation from the Build menu."
+    else:
+        text = failure_text(problem, "Check the task details before retrying.")
+    return ("Library unchanged. " if issue != problem else "") + text
+
+
+def install_warning(message):
+    if message.startswith(("Local library only.", "Library only.")):
+        return "This saves the vehicle to your library. Set up a runner to play."
+    if message.startswith("Game respray enabled. No unique factory match."):
+        return "The game will use the donor paint. To keep this colour, choose the source colour in Materials."
+    if message.startswith("Restore the prior version of "):
+        return "The last installation was interrupted. The current version will be saved in history."
+    # Do not silently hide new warnings that require the user's decision.
+    return message
+
+
 class BuildConsole:
     def output_panel(self):
         panel = QWidget()
@@ -38,6 +101,7 @@ class BuildConsole:
         row = QHBoxLayout()
         layout.addLayout(row)
         self.stage_label = QLabel("Ready")
+        self.stage_label.setTextFormat(Qt.PlainText)
         self.stage_label.setWordWrap(True)
         self.stage_label.setMinimumWidth(94)
         self.elapsed = QLabel("00:00")
@@ -45,6 +109,7 @@ class BuildConsole:
         self.overall.setFixedWidth(140)
         self.overall.setValue(0)
         self.overall.setFormat("Idle")
+        self.play_note = ""
         self.pause = QCheckBox("Pause scroll")
         self.pause.toggled.connect(lambda paused: None if paused else self.follow())
         row.addWidget(self.stage_label, 1)
@@ -99,26 +164,29 @@ class BuildConsole:
             return
         if action in ("install","restore","launch") and not self.proc:
             from vehicle_runtime import runners
-            try:
-                runners.require(self.runner_key)
-                info=runners.inspect(self.runner_key,display=True)
-                conflict=runners.target_conflict(self.runner_key,info)
-                if conflict:
-                    raise ValueError(conflict)
-            except (OSError,ValueError,KeyError) as exc:
-                self.say(str(exc),"warning")
-                if not self.runner_dialog():
-                    self.activity.report("Finish runner setup to install vehicles or launch the game.",
-                                         details=str(exc), error=True, recovery=self.runner_dialog, action="Runner setup")
-                    return
-                runners.require(self.runner_key)
-                info = runners.inspect(self.runner_key, display=True)
-                if runners.target_conflict(self.runner_key, info):
+            for attempt in range(2):
+                try:
+                    runners.require(self.runner_key)
+                    info = runners.inspect(self.runner_key, display=True)
+                    conflict = runners.target_conflict(self.runner_key, info)
+                    if conflict:
+                        raise ValueError(conflict)
+                    break
+                except (OSError, ValueError, KeyError) as exc:
+                    self.say(str(exc), "warning")
+                    if attempt == 0 and self.runner_dialog():
+                        continue
+                    self.activity.report(str(exc), details=str(exc), error=True,
+                                         recovery=self.runner_dialog, action="Retry setup")
                     return
         if not self.proc and action in ("compile","install"):
             from system_page import offer_compiler
             if not offer_compiler(self):
                 return
+            if (self.p or {}).get("donorPending"):
+                from donor_controls import select
+                if not select(self):
+                    return
         self.console.setCurrentIndex(0)
         if self.proc:
             raise ValueError("A job is already running")
@@ -126,9 +194,10 @@ class BuildConsole:
             self.sync()
             data = self.p
         self.last_error = ""
+        self.play_note = ""
         if action=="requirements":
             self.ready_snapshot=None
-            self.requirements.setText("Checking project and compiler inputs…")
+            self.requirements.setText("Checking build requirements…")
         self.snapshot = json.dumps(data, sort_keys=True)
         try:
             if action in ("compile","install"):
@@ -176,11 +245,11 @@ class BuildConsole:
             self.overall.setValue(0)
             self.say("Worker failed to start: " + str(exc), "error")
             self.stage_label.setText("Start failed")
-            self.activity.failed("Worker could not start",exc)
+            self.activity.failed("Could not start this task",exc)
             return
         self.stage_label.setObjectName("")
         self.stage_label.style().polish(self.stage_label)
-        self.stage_label.setText("Starting " + TITLES[action])
+        self.stage_label.setText(START[action])
         self.elapsed.setText("00:00")
         self.cancel_button.setEnabled(action in ("compile","install","validate","requirements"))
         self.activity.report(self.stage_label.text(),busy=True,
@@ -200,14 +269,16 @@ class BuildConsole:
         if issue.startswith("Library saved."):
             recovery, label = lambda:self.start_job("stage"), "Retry startup"
         elif issue.startswith("Native build prerequisites:"):
-            issue = "Check your original game files and compiler in System, then retry."
             recovery = self.runner_dialog
             self.ready_snapshot = None
-            self.requirements.setText(issue)
+            self.requirements.setText(build_issue(issue))
         elif self.action == "compile":
             # Never repeat installation, removal or a launch from a generic retry.
             recovery, label = lambda: self.build(False), "Compile again"
-        self.activity.report(issue, details=self.log.toPlainText(), error=True,
+        details = self.log.toPlainText()
+        if isinstance(details, str) and issue not in details:
+            details = (details + "\n" + issue).strip()
+        self.activity.report(build_issue(issue), details=details, error=True,
                              recovery=recovery, action=label)
 
     def cancel_job(self):
@@ -218,6 +289,7 @@ class BuildConsole:
             (self.work/"commit").touch(exist_ok=False)
         except FileExistsError:
             self.say("Installation is committing. Waiting for completion.", "warning")
+            self.activity.report("Finishing installation…", busy=True)
             return
         try:
             if platform_support.IS_WINDOWS:
@@ -231,6 +303,7 @@ class BuildConsole:
             self.cancel_button.setEnabled(True)
             return
         self.cancelled = True
+        self.activity.report("Cancelling…", busy=True)
         self.say("Cancelling build and child processes…", "warning")
 
     def output_line(self, line):
@@ -239,12 +312,23 @@ class BuildConsole:
             self.launch_pid = int(pid[1])
         if line.startswith("Error:"):
             self.last_error = line[6:].strip()
+        # A successful library update is not sufficient proof of playable startup.
+        if self.action in ("install", "copy", "restore", "remove"):
+            if line == "Local library only. Connect a runner before playing.":
+                self.play_note = "Set up a runner to play."
+            elif line.startswith("Installed vehicles verified. Original VISE"):
+                self.play_note = "Choose a compatible runner profile before playing."
+            elif line.startswith(("Installed. Launcher link unavailable:", "Standalone Play unavailable:")):
+                self.play_note = "Use Launch Game in Studio."
+            elif line == "Installed vehicles verified. Ready to launch." and not self.play_note:
+                self.play_note = "Ready to launch."
         if line.startswith("@@stage "):
             self.set_steps(self.steps)
             self.steps += 1
             line = line[8:]
-            self.stage_label.setText(line)
-            self.activity.label.setText(line)
+            display = STAGES.get(line, START[self.action])
+            self.stage_label.setText(display)
+            self.activity.progress(display)
             if line == "Installation":
                 self.cancel_button.setEnabled(False)
                 self.activity.cancel.hide()
@@ -270,31 +354,54 @@ class BuildConsole:
             if report[field]:
                 parts.extend(["",title,*report[field]])
         box = QMessageBox(self)
-        box.setWindowTitle("Package preflight")
+        box.setWindowTitle("Review installation")
         box.setTextFormat(Qt.PlainText)
-        if len(parts)>14:
-            box.setText("\n".join(parts[:12])+"\nSee details for the full report.")
-            box.setDetailedText("\n".join(parts))
-        else:
-            box.setText("\n".join(parts))
+        box.setDetailedText("\n".join(parts))
+        question = {"Update":"Update this vehicle?", "Recover":"Restore the previous version?"}.get(
+            report["operation"], "Install this vehicle?")
+        warnings = []
+        if report.get("differentProject"):
+            question = "Replace the installed vehicle?"
+            warnings.append("It belongs to another project or has no project link.")
+        target = next((note.removeprefix("Runner profile: ") for note in report["notes"]
+                       if note.startswith("Runner profile: ")), "")
+        # The existing review note contains ID, display name, version and hash.
+        # Only the name and destination help identify a replacement.
+        vehicle = ""
+        for note in report["notes"]:
+            values = note.split(" · ")
+            if len(values) >= 4 and re.fullmatch(r"[a-fA-F0-9]{8,16}", values[-1]):
+                vehicle = status_text(" · ".join(values[1:-2]), "")
+                break
+        labels = []
+        if vehicle:
+            labels.append("Vehicle   " + vehicle)
+        if target:
+            name = status_text(target, "")
+            if name:
+                labels.append("Runner   " + name)
+        if labels:
+            warnings.append("\n".join(labels))
+        warnings.extend(install_warning(text) for text in report["warnings"])
         if blocked:
             box.setIcon(QMessageBox.Warning)
             box.setStandardButtons(QMessageBox.Ok)
         else:
-            box.setInformativeText("Install this vehicle and prepare game startup?")
             box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
             box.setDefaultButton(QMessageBox.Cancel)
+            action = {"Update":"Update", "Recover":"Restore"}.get(report["operation"], "Install")
+            box.button(QMessageBox.Yes).setText("Replace" if report.get("differentProject") else action)
         link = None
         if not blocked and report.get("launcherLink"):
-            link = QCheckBox("Link VODKA Play to this profile (backs up the current runner path)")
+            link = QCheckBox("Link VODKA Play to this profile")
             link.setChecked(False)
             box.setCheckBox(link)
-            box.setInformativeText("Close the VODKA launcher before installing. Its Play button can use this profile with Studio closed.")
+            warnings.append("Close the VODKA launcher first. Linking backs up its current runner path.")
+        box.setText(question)
+        box.setInformativeText("\n\n".join(dict.fromkeys(warnings)))
         self.timer.stop()
         try:
             needs_input = bool(link or report["warnings"] or report.get("differentProject"))
-            if report.get("differentProject"):
-                box.setText("This ID belongs to another or unlinked project. Replace the installed vehicle?\n"+box.text())
             accept = not blocked and (not needs_input or box.exec()==QMessageBox.Yes)
             if not accept and not blocked:
                 self.cancelled = True
@@ -346,19 +453,27 @@ class BuildConsole:
         except (OSError, ValueError) as exc:
             self.say("Could not finish temporary file cleanup: " + str(exc), "warning")
         self.set_steps(self.total if level == "success" else max(0, self.steps-1))
-        summary = TITLES[self.action] + " · " + status
+        record = TITLES[self.action] + " · " + status
         if self.action == "launch" and level == "success":
-            summary = "Runner process started."
+            record = "Runner process started."
             if self.launch_pid:
                 self.watch_session(self.launch_pid)
+        if level == "success":
+            summary = COMPLETE[self.action]
+            if self.play_note:
+                summary += " " + self.play_note
+        elif level == "warning":
+            summary = "Cancelled"
+        else:
+            summary = build_issue(self.last_error or "Check the task details and retry.")
         self.stage_label.setText(summary)
         self.stage_label.setObjectName(level)
         self.stage_label.style().polish(self.stage_label)
         if self.action=="requirements":
-            self.requirements.setText("Ready to compile this revision." if level=="success"
-                                      else self.last_error or summary)
+            self.requirements.setText(summary)
             if level=="success":
                 self.ready_snapshot=self.snapshot
+        self.say(record + " in " + self.elapsed.text(), level)
         if level=="error":
             self.report_build_error(self.last_error or "Check the task details and retry.")
         elif level=="warning":
@@ -368,23 +483,22 @@ class BuildConsole:
             self.activity.report(summary, details=self.log.toPlainText())
         if self.stack.currentIndex()==1:
             self.refresh()
-        self.say(summary + " in " + self.elapsed.text(), level)
         if self.action in ("validate","compile","install") and self.snapshot == json.dumps(self.p, sort_keys=True):
-            self.validation_log.setPlainText(summary + "\n" + str(self.output))
+            self.validation_log.setPlainText(record + "\n" + str(self.output))
             if level=="success":
                 source_only=self.action=="validate"
                 self.validation="Source checked" if source_only else "Structure checked"
                 if not source_only:
                     self.ready_snapshot = self.snapshot
-                    self.requirements.setText("Native inputs checked for this build.")
+                    self.requirements.setText("Build requirements checked.")
                 self.validation_log.appendPlainText("Source only. Compile to check native resources." if source_only else
                     "Structure checked · Experimental · Driving and gameplay have not been verified by this build.")
             else:
-                self.validation=status
+                self.validation="Cancelled" if self.cancelled else "Failed"
             self.clean_state = self.snapshot
             self.update_status()
         if self.action=="requirements" and self.snapshot!=json.dumps(self.p,sort_keys=True):
-            self.requirements.setText("Project changed. Check prerequisites again.")
+            self.requirements.setText("Project changed. Check build requirements again.")
         if self.stack.currentIndex()!=1 and self.action in ("compile", "install", "copy", "restore", "remove", "stage", "launch"):
             self.refresh()
 
@@ -424,7 +538,8 @@ class BuildConsole:
                     last_length = length
                     observed = package_status.startup_evidence(log, session)
                     if observed == "observed":
-                        self.statusBar().showMessage("Runner selected the private archive and VISE accepted startup.", 9000)
+                        self.say("Runner selected the private archive and VISE accepted startup.", "success")
+                        self.statusBar().showMessage("Startup files loaded.", 9000)
                     elif observed != "pending":
                         self.say("Runner startup check failed · " + observed, "error")
             if alive:
@@ -441,8 +556,10 @@ class BuildConsole:
                     tail = stream.read(65536).lower()
             except (OSError, ValueError):
                 tail = b""
-            if b"could not initialize direct3d 12" in tail or b"no d3d12 device" in tail:
-                issue = "Game closed. Direct3D 12 is unavailable. Use a supported GPU and driver."
+            from vehicle_runtime import graphics_runtime
+            graphics = graphics_runtime.diagnostic(tail)
+            if graphics:
+                issue = graphics
             elif b"unhandled exception" in tail or b"panicked at" in tail:
                 issue = "The runner stopped unexpectedly. Review the session log before retrying."
             elif observe and observed != "observed":
@@ -451,11 +568,14 @@ class BuildConsole:
             else:
                 self.statusBar().showMessage("Game session ended.", 5000)
                 return
-            self.stage_label.setText(issue)
+            summary = ("Game closed before startup was confirmed. Check the session log."
+                       if issue.startswith("Game closed without confirming") else issue)
+            self.stage_label.setText(summary)
             self.stage_label.setObjectName("error")
             self.stage_label.style().polish(self.stage_label)
             self.say(issue, "error")
-            self.activity.report(issue, details=issue+"\nSession log · "+str(log), error=True)
+            actions = dict(recovery=self.runner_dialog, action="Runner setup") if graphics else {}
+            self.activity.report(summary, details=issue+"\nSession log · "+str(log), error=True, **actions)
 
         timer.timeout.connect(check)
         timer.start()

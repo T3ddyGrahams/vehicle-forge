@@ -7,6 +7,16 @@ from vehicle_runtime import reference_host as host
 from vehicle_runtime.package_status import revision
 
 class LaunchPrepared(unittest.TestCase):
+    def test_existing_startup_rechecks_unversioned_geometry_only(self):
+        with patch("vehicle_runtime.package_storage.installed",return_value=Path("library")), \
+                patch("native_preflight.check_package") as check:
+            rows = [dict(modelId="current",meshletJointRevision=1),dict(modelId="older")]
+            host.check_legacy_meshlets(Path("profile"), rows)
+            check.assert_called_once_with(Path("library/older"),"older")
+            check.side_effect = ValueError("Compile & Install")
+            with self.assertRaisesRegex(ValueError,"Compile & Install"):
+                host.check_legacy_meshlets(Path("profile"), rows)
+
     @patch("vehicle_runtime.platform_support.IS_WINDOWS", True)
     def test_experimental_transport_cannot_start_a_process_or_touch_the_view(self):
         from vehicle_runtime.stock_player import LEGACY_LAYERED_SCOPE, LAYERED_SCOPE
@@ -60,6 +70,19 @@ class LaunchPrepared(unittest.TestCase):
             index={"stagedFiles":{name:digest(provider/name) for name in paths}}
             self.assertFalse(host.verified_snapshot(provider,index,{}))
             index["platePolicy"]=PLATE_POLICY
+            self.assertFalse(host.verified_snapshot(provider,index,{}))
+            from body_attachments import ATTACHMENT_POLICY
+            index["attachmentPolicy"]=ATTACHMENT_POLICY
+            import hashlib, zlib
+            fixture = tempfile.TemporaryDirectory()
+            self.addCleanup(fixture.cleanup)
+            compressed = Path(fixture.name)/"archive"
+            compressed.write_bytes(zlib.compress(b"prepared"))
+            cfg = dict(privateArchive=str(compressed),lastBody=hashlib.sha256(b"prepared").hexdigest())
+            with patch.object(host, "game_inputs", return_value={"archive":"fixture"}), \
+                    patch.object(host.runners, "isolated_archive", return_value=compressed), \
+                    patch.object(host,"ENTRY",0):
+                self.assertTrue(host.verified_snapshot(provider,index,cfg))
             (provider/"resources.tsv").write_bytes(b"changed")
             self.assertFalse(host.verified_snapshot(provider,index,{}))
             (provider/"resources.tsv").unlink()

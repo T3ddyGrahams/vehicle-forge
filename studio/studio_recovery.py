@@ -5,11 +5,12 @@ import re
 import tempfile
 import uuid
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QMessageBox,
-                               QPushButton, QPlainTextEdit, QVBoxLayout, QTreeWidget, QTreeWidgetItem)
+                               QPushButton, QPlainTextEdit, QToolButton, QVBoxLayout, QTreeWidget, QTreeWidgetItem)
 
 import workspace_paths as paths
+from design import XS, disclosure
 import workspace_storage as storage
 from project import load
 from vehicle_runtime import library, runners, package_storage
@@ -176,38 +177,61 @@ class Recovery(QDialog):
     def __init__(self,parent,home,prefs):
         super().__init__(parent)
         self.home,self.prefs=home,prefs
-        self.setWindowTitle("Reset Studio Configuration")
-        self.resize(620,560)
+        self.setWindowTitle("Reset Studio")
+        area=self.screen().availableGeometry()
+        self.resize(min(620, area.width()-32),min(420, area.height()-64))
         layout=QVBoxLayout(self)
-        intro=QLabel("Reset preferences, layout and recent files, then reopen initial setup. "
-                     "Projects, models, game resources, runner installations and approvals are kept.")
+        layout.setSpacing(XS)
+        intro=QLabel("Reset preferences, layout and the recent files list. Projects, models, game files, "
+                     "installed runners and approvals stay in place.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
         self.workspace=QCheckBox("Restore default workspace and library locations")
         self.workspace.setChecked(True)
-        self.bindings=QCheckBox("Reset runner selection and remove local game bindings")
-        self.clean=QCheckBox("Delete listed Qt shader cache files and temporary Studio job files")
+        self.bindings=QCheckBox("Reset runner selection and unlink local games")
+        self.clean=QCheckBox("Delete the listed Studio shader cache and temporary job files")
         for option in (self.workspace,self.bindings,self.clean):
             layout.addWidget(option)
             option.toggled.connect(self.preview)
+        from runner_confirm import PathLabel
+        path_row=QHBoxLayout()
+        path_row.addWidget(QLabel("Settings backup"))
+        path_row.addWidget(PathLabel(home/"ResetBackups"),1)
+        layout.addLayout(path_row)
+        self.scope=QLabel()
+        self.scope.setWordWrap(True)
+        self.scope.setTextFormat(Qt.PlainText)
+        layout.addWidget(self.scope)
         self.review=QPlainTextEdit()
         self.review.setReadOnly(True)
-        layout.addWidget(self.review)
+        self.review.setAccessibleName("Files to back up or delete")
+        self.review.setStyleSheet("QPlainTextEdit {min-height:%dpx}" % (3*self.review.fontMetrics().lineSpacing()+6))
+        layout.addWidget(self.review,1)
+        folders=disclosure(layout, "Managed folders")
+        layout.setStretch(layout.count()-1,1)
         self.tree=QTreeWidget()
-        self.tree.setHeaderLabels(["Managed folders","Location"])
+        self.tree.setHeaderLabels(["Folder","Location"])
         self.tree.setRootIsDecorated(False)
-        self.tree.setColumnWidth(0,170)
-        self.tree.header().setStretchLastSection(False)
+        self.tree.setTextElideMode(Qt.ElideMiddle)
+        self.tree.setVerticalScrollMode(QTreeWidget.ScrollPerPixel)
+        self.tree.header().setStretchLastSection(True)
         for label,path in directories(home):
             item=QTreeWidgetItem([label,str(path)])
+            item.setToolTip(0,label)
             item.setToolTip(1,str(path))
             self.tree.addTopLevelItem(item)
-        self.tree.resizeColumnToContents(1)
+        self.tree.resizeColumnToContents(0)
         self.tree.itemDoubleClicked.connect(self.reveal)
-        layout.addWidget(self.tree)
+        folders.addWidget(self.tree,1)
+        layout.addStretch()
         row=QHBoxLayout()
         layout.addLayout(row)
         show=QPushButton("Open selected folder")
+        show.setAutoDefault(False)
+        show.setEnabled(False)
+        show.hide()
+        self.findChild(QToolButton,"disclosure").toggled.connect(show.setVisible)
+        self.tree.currentItemChanged.connect(lambda item:show.setEnabled(item is not None))
         show.clicked.connect(self.reveal)
         row.addWidget(show)
         row.addStretch()
@@ -235,16 +259,28 @@ class Recovery(QDialog):
             self.files={p:signature(p) for p in configuration(self.home,self.workspace.isChecked(),
                                                             self.bindings.isChecked()) if p.exists()}
             self.cleanup={p:signature(p) for p in generated(self.home)} if self.clean.isChecked() else {}
-            lines=["Back up and reset preferences and these settings in "+str(self.home/"ResetBackups"),
-                   *map(str,self.files)]
             if self.workspace.isChecked():
-                lines.append("Return to "+str(self.home)+". Back up and repair paths in returned projects and reference indexes.")
+                self.scope.setText("Back up and update project and reference paths for the default workspace.")
+                self.scope.setToolTip(str(self.home))
+            else:
+                self.scope.setText("Keep the current workspace and library locations.")
+                self.scope.setToolTip("")
+            lines=[]
             if self.clean.isChecked():
-                lines.extend(["Delete only these generated files:",*map(str,self.cleanup)] if self.cleanup else ["No eligible files."])
+                if self.cleanup:
+                    lines.extend(["Delete these generated files", *map(str,self.cleanup), ""])
+                else:
+                    lines.append("No temporary files to delete.")
+            if self.files:
+                lines.extend(["Back up and reset these settings", *map(str,self.files)])
             self.review.setPlainText("\n".join(lines))
+            self.review.setVisible(bool(lines))
             self.apply.setEnabled(True)
         except (OSError,ValueError) as exc:
+            self.scope.setText("Cannot preview this reset.")
+            self.scope.setToolTip("")
             self.review.setPlainText(storage.message(exc))
+            self.review.show()
 
     def run(self):
         try:

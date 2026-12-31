@@ -1,5 +1,11 @@
 # Roadmap
 
+## First alpha checkpoint
+
+- Implemented in the candidate · verified update packages, guided repair, diagnostics, folder-based runner discovery, the lightweight catalogue, donor comparisons, surface and audio workflows.
+- Awaiting public evidence · empty-cache downloads of the tagged runtime, GitHub-hosted alpha updates and installation feedback.
+- Open · [donor qualification](https://github.com/zexrox/vehicle-forge/issues/36), large dictionary limits, moving and breakable glass, mixed lamp states, consistent lower tiers and native behavior across runner updates. Track installation, actual spawning and driving separately.
+
 Vehicle Forge owns Studio, conversion, package preparation and profile checks. New [verified original installations](docs/ORIGINAL_RUNNERS.md) use the Vise Forge fork. Existing profiles retain their approved runtime. [Open issues](https://github.com/zexrox/vehicle-forge/issues) · [Contributing](CONTRIBUTING.md) · [Evidence](docs/progress/report.md)
 
 ## Source candidate acceptance

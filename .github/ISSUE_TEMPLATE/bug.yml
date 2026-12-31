@@ -1,0 +1,69 @@
+name: Bug report
+description: Help reproduce a defect with a small, sanitized report.
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Keep games, models, personal paths, saves, keys and raw logs private. Report security issues through SECURITY.md."
+  - type: input
+    id: studio
+    attributes:
+      label: Vehicle Forge version or source revision
+      description: Enter N/A for a standalone runtime report.
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Vise Forge version
+      description: Enter N/A for an offline issue.
+    validations:
+      required: true
+  - type: input
+    id: runner
+    attributes:
+      label: Runner name and version, title build and setup method
+      description: Include the last successful stage or enter Offline.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Windows version or other OS and architecture
+    validations:
+      required: true
+  - type: input
+    id: format
+    attributes:
+      label: Import format and edition, if applicable
+  - type: textarea
+    id: description
+    attributes:
+      label: What went wrong?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Try the included example or a tiny original fixture where possible.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Optional screenshots or sanitized diagnostic report
+      description: Review every field and crop identifying information before posting.

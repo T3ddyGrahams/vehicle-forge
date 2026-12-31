@@ -14,6 +14,21 @@ def _inventory(folder):
     index = load(folder/"index.json")
     layered = index.get("layeredVfs") is True
     directories = (Path("patches"), Path(PATCH).parent) if layered else (Path("changesets"),)
+    allowed = {"startup.deflate", "vehicles.lang", "resources.tsv", PATCH if layered else CHANGESET}
+    expected = index["stagedFiles"]
+    from .session_audio import recipes
+    allowed.update(recipes(index))
+    voices = index.get("nativeAudio", {})
+    if not isinstance(voices, dict):
+        raise ValueError("Invalid native engine choices")
+    if voices:
+        from engine_audio import NAME
+        if not layered or NAME not in expected or not set(voices) <= set(index["models"]):
+            raise ValueError("Unrecognized native audio snapshot")
+        # Only the exact declared, digest-checked engine bank is eligible.
+        # Neither loose audio files nor a new mutable cache are provider data.
+        allowed.add(NAME)
+        directories = (*directories, *Path(NAME).parents)
     files = {}
     for path, rel, info in scan(folder, Path(".")):
         if info is not None:
@@ -22,10 +37,8 @@ def _inventory(folder):
             files[rel.as_posix()] = digest(path)
         elif rel not in (Path("."), Path("sdk_addons"), *directories):
             raise ValueError("Unexpected provider folder")
-    expected = index["stagedFiles"]
     if (files != {**expected, "index.json": files["index.json"]} or
-            not all(name in {"startup.deflate", "vehicles.lang", "resources.tsv",
-                             PATCH if layered else CHANGESET} or
+            not all(name in allowed or
                     re.fullmatch(r"sdk_addons/[a-z0-9_]+\.(?:zft|zmt)", name) for name in expected)):
         raise ValueError("Unrecognized startup resources")
     return files

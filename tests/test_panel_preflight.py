@@ -81,6 +81,11 @@ def fixture(*, second="bonnet_mesh", shift=0., stale=None):
         struct.pack_into("<I", v, vb+8, (len(p)-start)//4)
         struct.pack_into("<Q", v, vb+24, PHYSICAL+start)
         struct.pack_into("<I", v, decl+80, 152)
+        from meshlet_buffer import encode_meshlets
+        indices = encode_meshlets([(-1.,y,0.),(1.,y,0.),(0.,y+2.,.1)], [0,1,2])
+        ib = link(link(geom+64, bytes(16)), bytes(80))
+        struct.pack_into("<I", v, ib+8, len(indices)//4)
+        struct.pack_into("<Q", v, ib+24, PHYSICAL+append(p, indices))
         v[decl+228] = 1
         struct.pack_into("<Q", v, decl+312, 3 << 10)
         bounds = struct.pack("<8f",-1.,y,0.,0.,1.,y+2.,.1,0.)

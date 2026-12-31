@@ -69,6 +69,33 @@ def read_envelope(fragment):
     return count, extent, visible
 
 
+def include_catalogue_tyres(level, mounts, positions):
+    """Estimate the parked visual envelope with separately streamed tyres.
+
+    A fragment may only contain the body and its brakes. Project a cylinder
+    around each actual bind centre, using that wheel's full width and radius
+    and the direction between paired mounts. This deliberately does not
+    predict camber, deformation under load or suspension travel.
+    """
+    count, extent, visible = level
+    combined = visible.copy()
+    for corner, mount in mounts.items():
+        name = "wheel_"+corner
+        other = "wheel_"+("r" if corner[0] == "l" else "l")+corner[1:]
+        if name not in positions or other not in positions:
+            raise ValueError(f"Missing paired wheel centre for {name}")
+        centre = np.asarray(positions[name], dtype=float)
+        across = centre - positions[other]
+        track = np.linalg.norm(across)
+        if not np.isfinite(track) or track < 1.e-6:
+            raise ValueError(f"Invalid axle for {name}")
+        axis = np.abs(across/track)
+        half = axis*(mount.wheel_width*.5) + np.sqrt(np.maximum(0., 1.-axis**2))*mount.wheel_radius
+        combined[0] = np.minimum(combined[0], centre-half)
+        combined[1] = np.maximum(combined[1], centre+half)
+    return count, extent, combined
+
+
 def offsets(collision, visible):
     """Positive metres mean the inherited box extends beyond the visual box."""
     delta = (collision-visible) * np.array([[-1], [1]])

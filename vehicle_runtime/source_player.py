@@ -28,6 +28,7 @@ RECIPES = {
 }
 VISE = "https://codeload.github.com/letilav0/VISE/zip/refs/tags/v0.9.7"
 SDK_ID = "94f90c40ef21c4d4c0a43e772c9ba7669ef7d1bf9b116b6727033388bdab2d32"
+AGILITY_PACKAGE = "D3D12-1.620.2.nupkg"
 AGILITY = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg"
 AGILITY_ID = "70489669c2bbeaf318b62d72b0ac3e753d521387bfc848c9763791c4e920bfcc"
 TRIPLE = "x86_64-pc-windows-msvc"
@@ -142,7 +143,10 @@ def _obtain(name, url, consume, progress, stop):
 def _agility(archive, folder, spec):
     if player.digest(archive) != AGILITY_ID:
         raise ValueError("Microsoft Direct3D package verification failed.")
-    folder.mkdir()
+    from .package_storage import ordinary_path
+    ordinary_path(folder, missing=True)
+    folder.mkdir(exist_ok=True)
+    ordinary_path(folder)
     with zipfile.ZipFile(archive) as bundle:
         for name, pin in spec["agilityFiles"].items():
             member = ("build/native/bin/x64/" if name.endswith(".dll") else "") + name
@@ -165,7 +169,7 @@ def stage_sources(target, root, result, progress, stop):
         raise ValueError("Adapted source differs from the reviewed build. Restore Studio and retry.")
     _obtain("VISE-0.9.7-source.zip", VISE,
             lambda z: _unpack(z, root / "sdk", SDK_ID, stop, headers=True), progress, stop)
-    _obtain("D3D12-1.620.2.nupkg", AGILITY, lambda z: _agility(z, result / "D3D12", spec), progress, stop)
+    _obtain(AGILITY_PACKAGE, AGILITY, lambda z: _agility(z, result / "D3D12", spec), progress, stop)
 
 
 def _environment(progress, stop, install):

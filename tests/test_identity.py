@@ -4,6 +4,58 @@ from project import model_hash
 from identity_text import labels
 
 class VehicleIdentity(unittest.TestCase):
+    def test_import_id_rules_are_stable_across_sources(self):
+        from vehicle_identity import import_model_id,valid_model_id
+        from donor_sources import identities
+        for raw,expected in (("17roadster","roadster_17"),("2025 Rally","vehicle_2025_rally"),
+                             ("a__b_","a__b_"),("42","vehicle_42"),("X","vehicle_x"),
+                             ("MK-2 Cup","mk_2_cup"),("AUX","vehicle_aux"),("lpt1","vehicle_lpt1")):
+            with self.subTest(raw=raw):
+                self.assertEqual(import_model_id(raw),expected)
+                for suffix in (".gltf",".glb"):
+                    doc={"asset":{"extras":{"modelId":raw,"displayName":"Touring"}}}
+                    values,_=detect(doc,"example"+suffix)
+                    self.assertEqual(values["model"],expected)
+                    self.assertEqual(values["name"],"Touring")
+        for raw in (*identities(),"con","prn","nul","COM9","_","123","a"*49):
+            with self.subTest(raw=raw):
+                self.assertFalse(valid_model_id(raw))
+                result=import_model_id(raw)
+                self.assertTrue(valid_model_id(result))
+                self.assertEqual(import_model_id(result),result)
+        self.assertEqual(detect({},"17roadster.glb")[0]["model"],"roadster_17")
+        for a,b in (("a"*48+"1","a"*48+"2"),("東京","京都")):
+            with self.subTest(raw=a):
+                first=import_model_id(a)
+                self.assertTrue(valid_model_id(first))
+                self.assertEqual(first,import_model_id(a))
+                self.assertNotEqual(first,import_model_id(b))
+
+    def test_migration_respects_source_and_user_ownership(self):
+        import project
+        from copy import deepcopy
+        source="17tourer"
+        original=dict(model=source,name="Tourer",manufacturer="Example",
+                      gta5=dict(sourceModel=source),identityOrigins={"model":"Inferred / display name"})
+        for value,origin in (("user_choice","User"),(source,"User"),("12manual","Inferred / display name")):
+            other=dict(original,model=value,identityOrigins={"model":origin})
+            migrate(other)
+            self.assertEqual(other["model"],value)
+            if value==source:
+                with self.assertRaisesRegex(ValueError,"lower-case ID"):
+                    project.validate(other,source_only=True)
+        legacy=deepcopy(original)
+        legacy.pop("identityOrigins")
+        migrate(legacy)
+        self.assertEqual(legacy["model"],"tourer_17")
+        self.assertEqual(legacy["gta5"],original["gta5"])
+        saved=deepcopy(legacy)
+        migrate(legacy)
+        self.assertEqual(saved,legacy)
+        gltf=dict(model="aux",manufacturer="",name="Aux",identityOrigins={"model":"Inferred / display name"})
+        migrate(gltf)
+        self.assertEqual(gltf["model"],"vehicle_aux")
+
     def test_filename(self):
         d,s=detect({},'free_orbit_comet.glb')
         self.assertEqual(d['model'],'orbit_comet')

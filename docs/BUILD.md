@@ -1,5 +1,7 @@
 # Windows build guide
 
+Use the [Windows alpha](../README.md) to run Studio without a compiler. The instructions below cover source development. For release builds, see [Studio updates](STUDIO_UPDATES.md) and [distribution](DISTRIBUTION.md).
+
 For the separate source ZIP and original runner preflight, see [runner contracts](RUNNER_CONTRACT.md). Building a private runner establishes no public installation path.
 
 **Developer Preview · source ZIP.** For normal use start with the [illustrated guide](QUICK_START.md). The [source distribution policy](DISTRIBUTION.md) permits two pinned project binaries, the [Windows starter](WINDOWS_ENTRY.md) and [x64 image encoder](../compiler/prebuilt/NOTICES.md). Changing either build requires fresh review and approval. The source archive excludes compiled editors, external readers, runner executables, SDKs and diagnostic plugins.

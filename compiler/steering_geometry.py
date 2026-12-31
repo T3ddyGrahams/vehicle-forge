@@ -8,7 +8,7 @@ import numpy as np
 # original tag even if a model editor renamed the bone.
 STEERING_TAG = 20285
 _WHEEL = re.compile(r"steer(?:ing)?[ _.-]*wheel|hand[ _.-]*wheel",re.I)
-_FIXED = re.compile(r"dashboard|dash[ _.-]*board|column|steer(?:ing)?[ _.-]*(?:rack|shaft)|stalk|shroud",re.I)
+_FIXED = re.compile(r"dashboard|dash[ _.-]*board|column|steer(?:ing)?[ _.-]*(?:rack|shaft)|stalk|shroud|wheel[ _.-]*holder",re.I)
 
 
 def _identity(item):
@@ -123,19 +123,75 @@ def fit_ring(points):
     return centre, axes[-1],radius
 
 
+def cabin_frame(anchors):
+    """Use oriented tyre centres, independent of source units and origin."""
+    if not {"lf","rf","lr","rr"}.issubset(anchors):
+        return None
+    axles = np.asarray([[anchors["l"+k],anchors["r"+k]] for k in "fr"])
+    tracks = axles[:,1,0] - axles[:,0,0]
+    span = axles[1,:,2] - axles[0,:,2]
+    if min(*tracks,*span) <= 0 or not np.isfinite(axles).all():
+        return None
+    return axles.mean(axis=(0,1)),tracks.mean(),span.mean()
+
+
+def in_reach(ring,frame):
+    """A driver-side grip in the forward cabin, not a hub, gauge or spare tyre."""
+    if frame is None or ring is None:
+        return False
+    origin,track,span = frame
+    centre,axis,radius = ring
+    x,y,z = centre-origin
+    return (.075 < radius/track < .16 and .09 < abs(x)/track < .40
+            and .10 < y/track < .58 and -.43 < z/span < .06
+            and abs(axis[0]) < .25 and abs(axis[2]) > .70)
+
+
 def selection(doc,data,cfg):
+    group,points=_named(doc,data,cfg)
+    if (group or data is None or not len(data) or not doc.get("nodes")
+            or not {"lf","rf","lr","rr"}.issubset(cfg.get("wheels",{}))
+            or cfg.get("import_mode")=="manual"):
+        return group,points
+    # An authored joint, including a rejected pivot, is authoritative. Never
+    # reassign another shape on the same car by geometric similarity.
+    for node in doc["nodes"]:
+        extra=node.get("extras")
+        if isinstance(extra,dict) and extra.get("sourceJoint")==STEERING_TAG:
+            return {},None
+    from complex_drawable import scene_nodes
+    from grip_regions import locate
+    instances,anchors=scene_nodes(doc,cfg)
+    return locate(doc,data,instances,cabin_frame(anchors))
+
+
+def _named(doc,data,cfg):
     if not doc.get("nodes"):return {},None
     groups=candidates(doc,cfg)
-    if len(groups)!=1:return {},None
-    root,group=next(iter(groups.items()))
-    if data is None or len(data)==0:return group,None
-    points=positions(doc,data,group)
-    ring=fit_ring(points)
-    if ring is None:return {},None
+    if not groups:return {},None
+    if data is None or len(data)==0:
+        return (next(iter(groups.values())),None) if len(groups)==1 else ({},None)
+    frame=None
+    if len(groups)>1:
+        from complex_drawable import scene_nodes
+        frame=cabin_frame(scene_nodes(doc,cfg)[1])
+        if frame is None:return {},None
+    selected=[]
+    for root,group in groups.items():
+        points=positions(doc,data,group)
+        ring=fit_ring(points)
+        if ring is None or (frame is not None and not in_reach(ring,frame)):
+            continue
+        if _isolated(doc,root,group,points,ring):
+            selected.append((group,points))
+    return selected[0] if len(selected)==1 else ({},None)
+
+
+def _isolated(doc,root,group,points,ring):
     centre,axis,radius=ring
     # A distant dashboard or a long steering column sharing the same mesh
     # makes the rigid assignment unsafe. Keep that ambiguous assembly static.
-    if np.max(np.abs((points-centre)@axis))>radius:return {},None
+    if np.max(np.abs((points-centre)@axis))>radius:return False
     extra=doc["nodes"][root].get("extras")
     if (isinstance(extra,dict) and extra.get("sourceJoint")==STEERING_TAG
             and "pivot" in extra and "mesh" in doc["nodes"][root]):
@@ -144,9 +200,53 @@ def selection(doc,data,cfg):
         # rim plane. A pivot behind the spokes is normal.
         from vehicle_scene import point
         pivot=np.asarray(extra["pivot"],dtype=float)
-        if pivot.shape!=(3,) or not np.isfinite(pivot).all():return {},None
+        if pivot.shape!=(3,) or not np.isfinite(pivot).all():return False
         matrix=next((m for (i,_),(m,_) in group.items() if i==root),None)
         if matrix is not None:
             delta=np.asarray(point(matrix,pivot))-centre
-            if np.linalg.norm(np.cross(delta,axis))>radius*.25:return {},None
-    return group,points
+            if np.linalg.norm(np.cross(delta,axis))>radius*.25:return False
+    return True
+
+
+def circular_fit(placement, centre, normal):
+    """Correct an anisotropic fit about the grip centre in oriented glTF space.
+
+    Keep the inverse-transpose plane followed by the native steering column.
+    The minimum rotation onto that plane transports the complete wheel and
+    its spoke controls rigidly. Only the vehicle's transverse scale applies.
+    """
+    base = np.asarray(placement, float)
+    linear = base[:3,:3]
+    if (base.shape!=(4,4) or not np.isfinite(base).all()
+            or np.any(np.diag(linear)<=0) or not np.array_equal(linear,np.diag(np.diag(linear)))):
+        raise ValueError("Invalid wheel fit. Expected oriented axis scales.")
+    a = np.asarray(normal,float)
+    if a.shape!=(3,) or not np.isfinite(a).all() or np.linalg.norm(a)<1.e-9:
+        raise ValueError("Invalid grip normal")
+    a = a/np.linalg.norm(a)
+    b = np.linalg.solve(linear.T,a)
+    b /= np.linalg.norm(b)
+    cross = np.outer(b,a)-np.outer(a,b)
+    rotation = np.eye(3)+cross+cross@cross/(1.+a@b)
+    pivot = linear@centre+base[:3,3]
+    fit = np.eye(4)
+    fit[:3,:3] = linear[0,0]*rotation@np.linalg.inv(linear)
+    fit[:3,3] = pivot-fit[:3,:3]@pivot
+    return fit
+
+
+def grip_fit(doc, data, config, reference):
+    """Apply the same correction to each steering primitive in each LOD."""
+    from complex_drawable import scene_instances
+    if config.get("uniform_fit") or not reference.get("wheel_mounts"):
+        return None
+    group,points = selection(doc,data,config)
+    if not group or points is None:
+        return None
+    ring = fit_ring(points)
+    if ring is None:
+        return None
+    placement = scene_instances(doc,config,reference,placement_only=True)
+    if placement[0][0]==placement[1][1]==placement[2][2]:
+        return None
+    return circular_fit(placement,ring[0],config.get("steering_normal",ring[1]))

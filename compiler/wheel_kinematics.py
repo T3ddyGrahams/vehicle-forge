@@ -66,7 +66,7 @@ def _probe(bind, inverse, scale, frame):
                 contactForwardProjection=float(contact @ forward))
 
 
-def verify_kinematics(fragment, reference, assembly):
+def verify_kinematics(fragment, reference, assembly, *, exact_retained=False, imported_components=None):
     """Compare the final serialized native joints with their donor, per tier."""
     f = fragment
     sk = f.ptr(f.draw + 24)
@@ -102,7 +102,11 @@ def verify_kinematics(fragment, reference, assembly):
             if cache is not None:
                 q = struct.unpack_from("<4f",f.v,cache+48*i+32)
                 t = struct.unpack_from("<3f",f.v,cache+48*i+16)
-                pose = np.asarray(affine(dict(rotation=q,translation=t,scale=scale))).T
+                cumulative=scale
+                if joint.startswith("tempbrakedisc_") and i:
+                    parent=descriptors+80*parents[i]
+                    cumulative=scale*np.asarray(struct.unpack_from("<3f",f.v,parent+32))
+                pose = np.asarray(affine(dict(rotation=q,translation=t,scale=cumulative))).T
                 if not np.allclose(pose,world[i],rtol=0,atol=1e-5):
                     raise ValueError(f"{joint}: cached world transform differs from the bind")
             scales[i] = scale
@@ -112,16 +116,53 @@ def verify_kinematics(fragment, reference, assembly):
 
     centres = {c:world[stock["wheel_"+c]["index"],3,:3] for c in CORNERS}
     frame = _frame(centres)
+    from wheel_topology import from_skeleton
+    corners = from_skeleton(bones)
+    if assembly:
+        imported_components=assembly.components
+    if imported_components is not None and len(corners)!=4:
+        raise ValueError("Incomplete imported wheel set for the native axle topology")
+    if exact_retained and imported_components is not None:
+        raise ValueError("Expected entirely native wheel assemblies")
+    if exact_retained or (assembly is None and imported_components is not None):
+        # Paired tyres share hubs and some native brakes have an authored
+        # radial offset. Prove the complete mechanical chain is unchanged.
+        for b in bones:
+            if b["name"].lower().startswith(("wheel_", "spacer_wheel_", "hub_", "brakedisc", "tempbrakedisc_", "caliper", "suspension")):
+                check_chain(b["index"])
+        allowed = set()
+        if not exact_retained:
+            # Only retained brake leaves may shrink. Never apply the
+            # generic coaxial tolerance to a measured native offset.
+            for family,prefixes in (("brakediscs",("brakedisc","brakedisc_guard")),
+                                    ("calipers",("caliper",))):
+                if family not in imported_components:
+                    allowed.update(p+"_"+c for p in prefixes for c in CORNERS)
+        from vehicle_fit import brake_auxiliary
+        names = [b["name"] for b in bones]
+        for i,scale in scales.items():
+            original = np.asarray(bones[i]["bind_matrix"]).reshape(4,4)
+            if (names[i] in allowed and 0 < scale[0] < 1 and np.all(scale==scale[0])):
+                aux=brake_auxiliary(names,parents,i)
+                if aux is not None and not np.allclose(scales[aux]*scale,1.,rtol=0,atol=1.e-6):
+                    raise ValueError("Uncompensated auxiliary brake mount")
+                original[:3,:3]*=scale[0]
+            if not np.allclose(original,world[i],rtol=0,atol=1e-5):
+                raise ValueError(bones[i]["name"]+": modified native wheel or suspension transform")
+    from wheel_assembly import brake_carriers
+    carriers = brake_carriers(bones) if imported_components is not None else {}
     rows = {}
-    for c in sorted(CORNERS):
-        wheel, caliper = "wheel_"+c, "caliper_"+c
-        w, k = stock[wheel]["index"], stock[caliper]["index"]
-        d = stock["brakedisc_"+c]["index"]
+    for c in sorted(corners):
+        wheel, caliper = "wheel_"+c, carriers.get(c,"caliper_"+c)
+        w = stock[wheel]["index"]
+        k = stock.get(caliper,{}).get("index")
+        d = stock.get("brakedisc_"+c,{}).get("index")
         for i in (w,k,d):
-            check_chain(i)
-        ancestor = parents[k]
+            if i is not None:
+                check_chain(i)
+        ancestor = parents[k] if k is not None else 65535
         while ancestor != 65535:
-            if ancestor in (w,d):
+            if ancestor in (w,d) or (imported_components is not None and bones[ancestor]["name"]=="hub_"+c):
                 raise ValueError(f"{c}: caliper inherits axle rotation")
             ancestor = parents[ancestor]
         scale = scales[w]
@@ -147,7 +188,7 @@ def verify_kinematics(fragment, reference, assembly):
                 raise ValueError(f"{c}: incompatible wheel or caliper spin ownership")
         rows[c] = dict(parent=bones[parents[w]]["name"],wheel=w,caliper=k,
                        visualWheel=owner,disc=owner if assembly and "brakediscs" in assembly.components else d,
-                       caliperParent=bones[parents[k]]["name"],
+                       caliperParent=bones[parents[k]]["name"] if k is not None else None,
                        socketScale=scale.tolist(),**check)
     return dict(method="Static inverse-bind probe. Runtime motion requires observations.",
                 corners=rows)

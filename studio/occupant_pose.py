@@ -54,7 +54,7 @@ def remember(capture,state):
 
 def cached(p,state):
     import project
-    source=inputs(p)
+    source=None
     candidates=[]
     for path in cache_folder().glob("*.json"):
         try:
@@ -62,9 +62,11 @@ def cached(p,state):
             fit=record["fit"]
             pose=record["pose"]
             moving=(pose.get("speed") or 0)>.1
-            if (fit["model"]!=p["model"] or fit["donor"]!=p["template"] or fit["inputs"]!=source
+            if (fit["model"]!=p["model"] or fit["donor"]!=p["template"]
                     or not np.allclose(fit["orientation"],p["config"]["orientation"]) or pose["vehicle"]!=fit["modelHash"]):continue
             if state=="moving" and not moving or state=="stationary" and moving:continue
+            if source is None:source=inputs(p)
+            if fit["inputs"]!=source:continue
             candidates.append((path.stat().st_mtime,record))
         except (OSError,ValueError,KeyError,TypeError):continue
     if not candidates:raise ValueError("No recorded native pose for this project and pose state. Compile, enter the vehicle with the pose observer enabled, then read the native pose.")
@@ -119,6 +121,25 @@ def current(p,key,state="latest"):
     return capture
 
 
+def positioned(capture,seat,cfg):
+    """Use exactly the same projected joints for the rig and the measured trace."""
+    occupant=capture["pose"]["occupants"].get(seat)
+    if not occupant:return {},False
+    side="left" if seat=="driver" else "right"
+    old=capture["fit"]["seats"].get(side)
+    new=cfg.get("seat_preview",{}).get(side)
+    if new is None:return {},False
+    base=np.asarray(old["position"]) if old else np.asarray(new["position"])
+    if not capture["fit"].get("compiledAnchors",True) and occupant["joints"].get("origin") is not None:
+        base=np.asarray(occupant["joints"]["origin"])
+    target=np.asarray(new["position"])
+    yaw=np.deg2rad(new.get("yaw",0)-((old or {}).get("yaw",0) if capture["fit"].get("compiledYaw") else 0))
+    turn=np.array([[np.cos(yaw),0,np.sin(yaw)],[0,1,0],[-np.sin(yaw),0,np.cos(yaw)]])
+    moved=not np.allclose(target,base) or not np.isclose(yaw,0)
+    return {name:target+turn@(np.asarray(value)-base)
+            for name,value in occupant["joints"].items() if value is not None},moved
+
+
 def lines(capture,mid,basis,cfg):
     """Draw one captured or edited pose per occupied seat without duplicate guides."""
     from viewport import OCCUPANT_COLOR
@@ -127,22 +148,12 @@ def lines(capture,mid,basis,cfg):
     def segment(a,b,color):result.append((color,(a-mid)@basis,(b-mid)@basis))
     for seat,occupant in capture["pose"]["occupants"].items():
         if occupant is None:continue
-        side="left" if seat=="driver" else "right"
-        old=capture["fit"]["seats"].get(side)
-        new=cfg.get("seat_preview",{}).get(side)
-        if new is None:continue
-        base=np.asarray(old["position"]) if old else np.asarray(new["position"])
-        if not capture["fit"].get("compiledAnchors",True) and occupant["joints"].get("origin") is not None:
-            base=np.asarray(occupant["joints"]["origin"])
-        target=np.asarray(new["position"])
-        yaw=np.deg2rad(new.get("yaw",0)-((old or {}).get("yaw",0) if capture["fit"].get("compiledYaw") else 0))
-        turn=np.array([[np.cos(yaw),0,np.sin(yaw)],[0,1,0],[-np.sin(yaw),0,np.cos(yaw)]])
-        moved=not np.allclose(target,base) or not np.isclose(yaw,0)
+        points,moved=positioned(capture,seat,cfg)
         prediction|=moved
         for chain in CHAINS:
-            joints=[np.asarray(occupant["joints"][name]) for name in chain if occupant["joints"].get(name) is not None]
+            joints=[points[name] for name in chain if name in points]
             for a,b in zip(joints,joints[1:]):
-                segment(target+turn@(a-base),target+turn@(b-base),OCCUPANT_COLOR)
+                segment(a,b,OCCUPANT_COLOR)
     wheel=capture["pose"]["vehicleJoints"].get("steeringwheel")
     if wheel is not None:
         p=np.asarray(wheel)

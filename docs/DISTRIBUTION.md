@@ -1,5 +1,11 @@
 # Source ZIP and binary inventory
 
+## Windows alpha and source archives
+
+The Windows asset uses a versioned starter built from [the Windows entry point](../tools/studio_entry.c), the texture encoder, the sound library built from [engine_sound](../engine_sound), and the [pinned Vise Forge runtime](https://github.com/zexrox/vise-forge/releases/tag/v0.9.10-forge.19). Retain the accompanying notices, Microsoft terms and corresponding source. Use the same version tag in [the source repository](https://github.com/zexrox/vehicle-forge) for the full build scripts. The [packager](../tools/package_studio.py) signs a file inventory and the separate update manifest. Keep signing credentials outside the tree. Windows Authenticode is separate.
+
+## Source repository exceptions
+
 Vehicle Forge project code is Copyright © 2026 zexrox and contributors, distributed
 under [GPL-3.0-only](../LICENSE), without warranty. Keep the whole source tree,
 including scripts, license texts, notices, build inputs and version pins.

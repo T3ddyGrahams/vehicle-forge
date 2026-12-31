@@ -65,6 +65,40 @@ class SteeringGeometryTests(unittest.TestCase):
         self.assertEqual(steering_primitives(doc,blob,cfg),{(1,3)})
         self.assertIsNone(fit_ring(np.arange(36).reshape(12,3)))
 
+    def anchored(self):
+        doc,blob,cfg=source()
+        doc["nodes"][0]["translation"]=[-.36,.52,-.4]
+        for c,x,z in (("lf",-.8,-1.3),("rf",.8,-1.3),("lr",-.8,1.3),("rr",.8,1.3)):
+            cfg["wheels"][c]=dict(node=c,point=[x,0.,z])
+            doc["scenes"][0]["nodes"].append(len(doc["nodes"]))
+            doc["nodes"].append(dict(name=c))
+        return doc,blob,cfg
+
+    def test_require_one_real_grip_among_flattened_named_parts(self):
+        doc,blob,cfg=self.anchored()
+        other=doc["nodes"][3]
+        other.update(name="interior_steering_wheel",translation=[0.,.5,-.4])
+        self.assertEqual(steering_primitives(doc,blob,cfg),{(1,3)})
+        other["translation"][0]=.35
+        self.assertFalse(steering_primitives(doc,blob,cfg))
+        other["name"]="Steering_wheel_holder"
+        self.assertEqual(steering_primitives(doc,blob,cfg),{(1,3)})
+        other.update(name="steering-wheel",scale=[.25]*3)
+        self.assertEqual(steering_primitives(doc,blob,cfg),{(1,3)})
+        doc["nodes"][0]["translation"][0]=.36
+        np.testing.assert_allclose(steering_target(doc,blob,cfg),[.36,.52,-.4],atol=2e-6)
+
+    def test_cabin_frame_rejects_bad_mounts_and_false_grip_poses(self):
+        from steering_geometry import cabin_frame,in_reach
+        doc,blob,cfg=self.anchored()
+        points={k:spec["point"] for k,spec in cfg["wheels"].items()}
+        frame=cabin_frame(points)
+        self.assertIsNone(cabin_frame(dict(points,rr=points["lr"])))
+        self.assertIsNone(cabin_frame(dict(points,rf=points["rr"])))
+        self.assertFalse(in_reach(([.36,.52,-.4],[1,0,0],.18),frame))
+        self.assertFalse(in_reach(([.36,.52,1.4],[0,0,1],.18),frame))
+        self.assertTrue(in_reach(([.36,.52,-.4],[0,0,1],.18),frame))
+
     def test_scaled_source_axis_and_rotating_vertex_stay_in_plane(self):
         doc,blob,cfg=source()
         angle=.36
@@ -88,6 +122,27 @@ class SteeringGeometryTests(unittest.TestCase):
             self.assertAlmostEqual((q-center)@frame[1],0.)
             self.assertAlmostEqual(np.linalg.norm(q-center),.15)
             self.assertAlmostEqual((q-center)@frame[2],.15*s)
+
+    def test_correct_fitted_grip_as_one_rigid_group_in_the_native_plane(self):
+        from steering_geometry import circular_fit
+        a=np.array([.0,.6,.8])
+        x=np.array([1.,0.,0.])
+        y=np.cross(a,x)
+        centre=np.array([-.31,.72,-.3])
+        t=np.linspace(0,2*np.pi,80,endpoint=False)
+        ring=centre+.18*(x*np.cos(t[:,None])+y*np.sin(t[:,None]))
+        for scales in ([1.,1.,1.],[.91,.91,1.31],[1.22,.93,.87]):
+            base=np.diag([*scales,1.])
+            base[:3,3]=[.03,-.04,.02]
+            corrected=circular_fit(base,centre,a)@base
+            pivot=base[:3,:3]@centre+base[:3,3]
+            np.testing.assert_allclose(corrected[:3,:3]@centre+corrected[:3,3],pivot,atol=1.e-12)
+            transformed=ring@corrected[:3,:3].T+corrected[:3,3]-pivot
+            np.testing.assert_allclose(np.linalg.norm(transformed,axis=1),.18*scales[0],atol=1.e-12)
+            np.testing.assert_allclose(transformed@np.linalg.solve(base[:3,:3].T,a),0.,atol=1.e-12)
+            self.assertGreater(np.linalg.det(corrected),0)
+        with self.assertRaisesRegex(ValueError,"normal"):
+            circular_fit(base,centre,np.zeros(3))
 
     def test_native_binding_survives_disabled_seat_translation_and_each_lod(self):
         doc,blob,cfg=source()

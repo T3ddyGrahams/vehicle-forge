@@ -20,7 +20,7 @@ def manifest(path):
 def inspect_package(source, base, expected, stock, profile=None):
     from native_preflight import check_package
     from metadata_control import hash32
-    from donor_profiles import PINS, check_inputs
+    from donor_profiles import supported, check_inputs
     if not re.fullmatch("[a-z][a-z0-9_]{1,47}",expected):
         raise ValueError("Invalid project model ID")
     errors, warnings, notes = [], [], []
@@ -56,6 +56,13 @@ def inspect_package(source, base, expected, stock, profile=None):
         label = "Incoming" if incoming else path.name
         try:
             row = manifest(path)
+            if incoming and "bodyColour" in row:
+                if row.get("factorySwatch") is None:
+                    warnings.append("Game respray enabled. No unique factory match. This vehicle starts "
+                                    "in donor paint. Select Keep source or edited colour in Materials "
+                                    "to preserve the preview colour.")
+                else:
+                    notes.append("Game respray enabled. The initial factory colour may differ from the preview.")
             model = row.get("modelId")
             if not isinstance(model,str) or not re.fullmatch("[a-z][a-z0-9_]{1,47}",model):
                 raise ValueError("Invalid model ID")
@@ -71,7 +78,7 @@ def inspect_package(source, base, expected, stock, profile=None):
                 errors.append(f"{label}: unsupported package version. Recompile for version 1.")
             if row.get("build") != runners.BUILD:
                 errors.append(f"{label}: incompatible title build. Recompile for {runners.BUILD}.")
-            if row.get("donor") not in PINS or (row.get("componentCatalog") or {}).get("binding")!="startup":
+            if not supported(row.get("donor")) or (row.get("componentCatalog") or {}).get("binding")!="startup":
                 errors.append(f"{label}: incompatible donor or missing startup component catalog. Recompile.")
             identity=row.get("identity")
             if not isinstance(identity,dict) or not all(isinstance(identity.get(k),str) and identity[k].strip()
@@ -126,6 +133,8 @@ def inspect_package(source, base, expected, stock, profile=None):
                 notes.append(f"Startup metadata · {space['models']} add-ons · "
                              f"{space['main']:,} bytes in the main area and {space['tail']:,} bytes "
                              "in the separate tail area remain. Space per vehicle varies.")
+                if space.get("verifiedBlockBytes"):
+                    notes.append(f"Compressed startup block verified · {space['verifiedBlockBytes']:,} bytes.")
         except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
             errors.append(f"Startup check failed. {exc}")
     return dict(errors=errors,warnings=warnings,notes=notes,operation="Recover" if recovery else "Update" if update else "Install",revisions=revisions)

@@ -59,6 +59,8 @@ def _empty_session_directory(path):
 def plan(home,key,*,replace=False):
     runners.directory(key)
     info=runners.inspect(key,display=True)
+    if info.get("native_mod") or info.get("native_bound") or info.get("native_offer"):
+        raise ValueError("Use the mods-folder connection or explicitly select a separate player profile.")
     title=source_title(home, layered=True) if info.get("layered_vfs") else source_title(home)
     if info.get("private_player"):
         from .managed_player import check_workspace
@@ -91,7 +93,7 @@ def plan(home,key,*,replace=False):
 
 
 def ensure_idle(key):
-    for process in ("vodka.exe","larp.exe","game_scarlett_master.exe",runners.executable(key).name):
+    for process in ("vodka.exe","larp.exe","darner.exe","game_scarlett_master.exe",runners.executable(key).name):
         idle({"process":process})
 
 

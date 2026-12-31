@@ -49,7 +49,15 @@ def _label(name):
     return re.sub("[^a-z0-9]+","_",name.lower()).strip("_")
 
 
-def _interior(doc, data, cfg, frame, cabin, warnings):
+AUXILIARY = {
+    "seat_dside_r": "seat_dside_r", "seat_pside_r": "seat_pside_r",
+    "seat_lr": "seat_dside_r", "seat_rr": "seat_pside_r",
+    "rear_left_seat": "seat_dside_r", "rear_right_seat": "seat_pside_r",
+    "brake_pedal": "brake_mover", "pedal_brake": "brake_mover", "brake_mover": "brake_mover",
+    "accelerator_pedal": "gas_mover", "gas_pedal": "gas_mover", "gas_mover": "gas_mover"}
+
+
+def _interior(doc, data, cfg, frame, cabin, warnings, auxiliary):
     joints, seats, interior = [], [], []
     for node, transform, ancestors in _scene(doc,cfg):
         label = _label(node.get("name",""))
@@ -58,7 +66,7 @@ def _interior(doc, data, cfg, frame, cabin, warnings):
         tag = extra.get("sourceJoint")
         if type(tag)==int:
             label = SEAT_TAGS.get(tag,label)
-        if JOINT.fullmatch(label):
+        if JOINT.fullmatch(label) or label in AUXILIARY:
             # Forge GTA V exports bake each source bone into its vertices.
             # pivot is the converted marker. bindMatrix still uses Z up.
             pivot = extra.get("pivot")
@@ -72,7 +80,11 @@ def _interior(doc, data, cfg, frame, cabin, warnings):
                         if bind.shape != (3,4) or not np.allclose(AXES @ raw,bind[:,3],atol=1e-5):
                             raise ValueError("inconsistent GTA V seat bind")
                     oriented = (transform @ np.r_[raw,1.])[:3]
-                    joints.append((label,raw,oriented))
+                    if label in AUXILIARY:
+                        fitted = (frame @ np.r_[oriented,1.])[:3]
+                        auxiliary.setdefault(AUXILIARY[label], []).append(fitted.tolist())
+                    else:
+                        joints.append((label,raw,oriented))
                 except (ValueError,TypeError):
                     warnings.append(f"Ignored malformed source joint {label}")
         if "mesh" not in node:
@@ -162,6 +174,7 @@ def automatic_seats(doc, data, cfg, reference, *, steering=None, vehicle=None):
     """Return editable seats plus build diagnostics. Never change input data."""
     from complex_drawable import scene_instances
     from seat_group import steering_position
+    from occupant_rig import front_joints
     placement = np.asarray(scene_instances(doc,cfg,reference,placement_only=True))
     frame = placement.copy()
     frame[:3,:] = AXES @ placement[:3,:]
@@ -186,7 +199,8 @@ def automatic_seats(doc, data, cfg, reference, *, steering=None, vehicle=None):
     warnings, limits, sides, preview = [], {}, {}, {}
     report = dict(sides=sides, warnings=warnings, limits=limits, cabin=cabin.tolist(),
                   wheelbase=float(span),track=float(track), drivingSide="unknown")
-    joints, seats, interior = _interior(doc,data,cfg,frame,cabin,warnings)
+    auxiliary = report["auxiliaryMarkers"] = {}
+    joints, seats, interior = _interior(doc,data,cfg,frame,cabin,warnings,auxiliary)
     if len(interior):
         report["interiorBounds"] = [interior.min(0).tolist(), interior.max(0).tolist()]
     def side_for(x):
@@ -213,6 +227,7 @@ def automatic_seats(doc, data, cfg, reference, *, steering=None, vehicle=None):
     native_driver = side_for(_xyz(driver["pivot"])[0]) if driver else None
     mismatch = report["drivingSide"] not in (native_driver,"unknown")
     if mismatch:
+        auxiliary.clear()
         warnings.append("Source driving side differs from native layout. Native seat routing retained.")
     verified_wheel = (steering is not None and wheel and not mismatch
                       and in_cabin(steering) and np.linalg.norm(steering-wheel["pivot"])<=limit)
@@ -220,14 +235,14 @@ def automatic_seats(doc, data, cfg, reference, *, steering=None, vehicle=None):
         limits["steering"] = limit
     if steering is not None and not verified_wheel:
         warnings.append("Steering target is outside the compatible native cabin or layout.")
-    for side,(marker,base) in PAIRS.items():
+    for side in sorted(PAIRS,key=lambda key:key!=native_driver):
         record = sides[side] = {"method":"donor"}
-        a, b = find(marker), find(base)
-        if (not a or not b or a.get("parent") is None or a["parent"]!=b.get("parent")
-                or any(n.get("parent") in (a["index"],b["index"]) for n in skeleton)):
-            warnings.append(f"{side}: native seat marker and base are not independent sibling leaves")
+        group = front_joints(skeleton,side)
+        if not group:
+            warnings.append(f"{side}: expected seat marker and base as sibling leaves or a verified independent cabin marker")
             continue
-        donor = _xyz(a["pivot"])
+        record["joints"] = [part["name"] for part in group]
+        donor = _xyz(group[0]["pivot"])
         record["donor"] = donor.tolist()
         candidates = [j for j in joints if side_for(fitted(j[2])[0])==side]
         edit = cfg.get("seat_preview",{}).get(side)
@@ -254,6 +269,13 @@ def automatic_seats(doc, data, cfg, reference, *, steering=None, vehicle=None):
                 nearby = interior[np.max(abs(interior[:,:2]-estimate[:2]),axis=1)<track/8]
                 if len(nearby) and nearby[:,2].min()<estimate[2]<nearby[:,2].max():
                     chosen,method = estimate,"steeringEstimate"
+            if (chosen is None and not candidates and side!=native_driver
+                    and sides.get(native_driver,{}).get("method")=="steeringEstimate"):
+                from grip_regions import companion
+                other = companion(doc,data,cfg,frame,sides[native_driver]["target"])
+                if other is not None and side_for(other[0][0])==side:
+                    chosen, record["supportPair"] = other
+                    method = "pairedCushion"
             if chosen is None or not in_cabin(chosen) or np.linalg.norm(chosen-donor)>limit:
                 warnings.append(f"{side}: no reliable front seat target. Keeping native seat.")
                 continue
