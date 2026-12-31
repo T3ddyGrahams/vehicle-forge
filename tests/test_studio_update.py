@@ -302,7 +302,17 @@ class MaintenanceTests(unittest.TestCase):
             self.assertRaises(ValueError, maintenance.preview, runners.HOME,key,{"integration"})
         plan = maintenance.preview(runners.HOME,key,{"integration"})
         self.assertTrue(plan.components)
-        maintenance.execute(plan,lambda *_:None)
+        # The Windows process probe is imported into game_environment. Use
+        # the same synthetic runner state on every host, including Linux.
+        managed_name = runners.executable(key).name
+        with patch.object(game_environment, "idle", side_effect=ValueError("running")):
+            with self.assertRaisesRegex(ValueError, "running"):
+                maintenance.execute(plan,lambda *_:None)
+        self.assertTrue(archive.exists())
+        self.assertTrue(all(f.exists() for f in plan.components))
+        with patch.object(game_environment, "idle") as idle:
+            maintenance.execute(plan,lambda *_:None)
+            idle.assert_any_call({"process": managed_name})
         self.assertFalse(archive.exists())
         self.assertEqual(original_pack.read_bytes(), self.source.read_bytes())
         self.assertEqual(new[1].read_bytes(), original)

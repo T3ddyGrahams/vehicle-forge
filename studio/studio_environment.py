@@ -156,7 +156,9 @@ class LightStage:
         target=fbo=0
         original=int(g.glGetIntegerv(g.GL_FRAMEBUFFER_BINDING))
         active=int(g.glGetIntegerv(g.GL_CURRENT_PROGRAM))
-        g.glPushAttrib(g.GL_ALL_ATTRIB_BITS)
+        # Draw-buffer selection belongs to the temporary FBO. Restoring all
+        # attributes on Qt's FBO can raise GL_INVALID_OPERATION on software GL.
+        g.glPushAttrib(g.GL_ENABLE_BIT | g.GL_VIEWPORT_BIT | g.GL_TEXTURE_BIT)
         try:
             if not self.program:
                 self.program=compileProgram(compileShader(VERTEX,g.GL_VERTEX_SHADER),
