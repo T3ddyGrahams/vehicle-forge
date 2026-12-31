@@ -6,8 +6,12 @@ root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--progress-results", type=Path, help="Record machine-readable per-test outcomes.")
 args = parser.parse_args()
-with tempfile.TemporaryDirectory() as session:
+# Windows can expose a short profile alias in TEMP. Use the runner's
+# scratch volume when available and give every child the same resolved base.
+scratch = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve(strict=True)
+with tempfile.TemporaryDirectory(dir=scratch) as session:
     env = dict(os.environ, LOCALAPPDATA=session, APPDATA=session,
+               TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch),
                PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1",
                PYTHONPATH=os.pathsep.join(str(root/p) for p in (".","compiler","research","studio")))
     if os.name != "nt":
