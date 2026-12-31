@@ -1,6 +1,8 @@
 # Vehicle Forge Studio
 
-<!-- alpha-link -->[![Download Latest Alpha](https://img.shields.io/badge/Download_Latest_Alpha-Windows_x64-54dfc2?style=for-the-badge&labelColor=18232e)](https://github.com/zexrox/vehicle-forge/releases/download/v0.1.0-alpha.1/Vehicle-Forge-v0.1.0-alpha.1-Windows-x64.zip)<!-- /alpha-link -->
+<!-- alpha-link -->
+[![Download Latest Alpha](https://img.shields.io/badge/Download_Latest_Alpha-Windows_x64-54dfc2?style=for-the-badge&labelColor=18232e)](https://github.com/zexrox/vehicle-forge/releases/download/v0.1.0-alpha.1/Vehicle-Forge-v0.1.0-alpha.1-Windows-x64.zip)
+<!-- /alpha-link -->
 
 [![Installation Guide](https://img.shields.io/badge/Installation_Guide-25354a?style=flat-square)](docs/GETTING_STARTED.md)
 [![Supported Runners](https://img.shields.io/badge/Supported_Runners-25354a?style=flat-square)](#supported-runners)

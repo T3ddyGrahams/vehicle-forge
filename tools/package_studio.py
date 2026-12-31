@@ -21,10 +21,12 @@ def download(tag):
 
 def refresh_readme(path, tag):
     text = path.read_text(encoding="utf-8")
-    pattern = r"(?<=<!-- alpha-link -->).*?(?=<!-- /alpha-link -->)"
+    # Accept both the legacy inline slot and a badge on its own Markdown line.
+    pattern = r"(?<=<!-- alpha-link -->)\n?.*?\n?(?=<!-- /alpha-link -->)"
     badge = ("[![Download Latest Alpha](https://img.shields.io/badge/Download_Latest_Alpha-"
              "Windows_x64-54dfc2?style=for-the-badge&labelColor=18232e)]("+download(tag)+")")
-    text, count = re.subn(pattern, badge, text)
+    # A leading HTML comment makes GitHub treat the entire line as raw HTML.
+    text, count = re.subn(pattern, f"\n{badge}\n", text)
     release.require(count == 1, "Missing README download slot.")
     path.write_text(text, encoding="utf-8", newline="\n")
 
